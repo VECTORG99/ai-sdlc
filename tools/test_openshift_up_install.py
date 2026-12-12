@@ -254,6 +254,15 @@ class FakeCluster:
         if args[:2] == ['auth', 'can-i']:
             answer = self.can_i.pop(0) if len(self.can_i) > 1 else self.can_i[0]
             return completed(answer + '\n', 0 if answer == 'yes' else 1)
+        if verb == 'apply':
+            # The production namespace, as install.ensure_production_namespace
+            # applies it (server-side, under the production field manager).
+            assert args[1:4] == ['--server-side', '--field-manager', install.PRODUCTION_FIELD_MANAGER], args
+            item = json.loads(kwargs['input'])
+            self.mutations.append(('apply', item['kind'], item['metadata']['name']))
+            if not self.find('namespaces', item['metadata']['name']):
+                self.add(item)
+            return completed()
         if verb == 'replace':
             item = json.loads(kwargs['input'])
             self.mutations.append(('replace', item['kind'], item['metadata']['name']))
@@ -1991,175 +2000,6 @@ class DispatchTests(unittest.TestCase):
 
 
 
-class ProductionBootstrapTests(Base):
-    """production.bootstrap: up runs the production role on OpenShift (#1165)."""
-
-    BOOTSTRAP = {'exposure': 'route', 'appsDomain': 'apps.example.net',
-                 'bootstrap': {'imageRegistryEndpoint': 'default-route-openshift-image-registry.apps.example.net',
-                               'routeCAFile': 'router-ca.pem', 'revision': 'a' * 40}}
-
-    def setUp(self):
-        super().setUp()
-        (self.dir / 'router-ca.pem').write_text('placeholder\n')
-        (self.dir / 'manifest.json').write_text(json.dumps({'version': 1, 'delivery': {'namespace': 'ai-sdlc-production'}}))
-
-    def test_schema_and_loader_agree_on_the_bootstrap(self):
-        import jsonschema
-        schema = json.loads(up.SCHEMA.read_text())
-        self.assertEqual(set(schema['properties']['production']['properties']['bootstrap']['properties']),
-                         set(up.PRODUCTION_BOOTSTRAP_FIELDS))
-        base = json.loads(EXAMPLE.read_text())
-        for production in (self.BOOTSTRAP, {'exposure': 'route', 'bootstrap': {}}):
-            config = dict(base, production=production)
-            jsonschema.validate(config, schema)
-            up.validate(config)
-        for name, production in {'nodeport': {'exposure': 'nodeport', 'bootstrap': {}},
-                                 'unknown field': {'exposure': 'route', 'bootstrap': {'token': 'x'}},
-                                 'endpoint scheme': {'exposure': 'route', 'bootstrap': {'imageRegistryEndpoint': 'https://r.example'}},
-                                 'short revision': {'exposure': 'route', 'bootstrap': {'revision': 'main'}}}.items():
-            with self.subTest(name):
-                with self.assertRaises(jsonschema.ValidationError):
-                    jsonschema.validate(dict(base, production=production), schema)
-                with self.assertRaises(ValueError):
-                    up.validate(dict(base, production=production))
-        # The role needs the image pipeline and the delivery pusher of the internal registry.
-        # (install.delivery itself requires install.tektonCI.)
-        for change in ({'delivery': False, 'deliveryRegistry': None},
-                       {'deliveryRegistry': {'mode': 'zot'}}):
-            config = copy.deepcopy(dict(base, production=self.BOOTSTRAP))
-            config['install'].update(change)
-            config['install'] = {k: v for k, v in config['install'].items() if v is not None}
-            with self.subTest(change), self.assertRaisesRegex(ValueError, 'production.bootstrap requires install.tektonCI'):
-                up.validate(config)
-
-    def test_plan_names_the_role_run_after_the_installer(self):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            up.main(['up', '--config', str(self.write(production=self.BOOTSTRAP)), '--plan'], runner=None, installer=None)
-        plan = json.loads(out.getvalue())['production']
-        run = plan['bootstrap']['run']
-        self.assertEqual(run[:2], ['ansible-playbook', str(up.PRODUCTION_PLAYBOOK)])
-        values = json.loads(run[run.index('-e') + 1])
-        self.assertEqual(values, {
-            'ai_sdlc_cluster': 'ai-sdlc-beta', 'ai_sdlc_production_platform': 'openshift',
-            'ai_sdlc_production_exposure': 'route', 'ai_sdlc_production_namespace': 'ai-sdlc-production',
-            'ai_sdlc_production_apps_domain': 'apps.example.net', 'ai_sdlc_production_runtime_class': 'kata',
-            'ai_sdlc_production_project_manifest': str((self.dir / 'manifest.json').resolve()),
-            'ai_sdlc_production_image_registry_endpoint': 'default-route-openshift-image-registry.apps.example.net',
-            'ai_sdlc_production_route_ca_file': str((self.dir / 'router-ca.pem').resolve()),
-            'ai_sdlc_production_revision': 'a' * 40})
-        self.assertEqual(plan['bootstrap']['projectManifest'],
-                         str(install.state_dir('ai-sdlc-beta') / 'production/project-manifest.openshift.json'))
-        self.assertTrue(up.PRODUCTION_PLAYBOOK.is_file())
-
-    def bootstrap_up(self, returncode=0, variant=None):
-        calls = []
-
-        def bootstrapper(argv):
-            calls.append(argv)
-            if variant is not None:
-                path = install.state_dir('ai-sdlc-beta') / 'production/project-manifest.openshift.json'
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(variant))
-            return completed(returncode=returncode)
-
-        fake, installer = registry_cluster(), Installer()
-        with patch.object(up, 'run_production_bootstrap', side_effect=bootstrapper):
-            code, out = self.main(['up', '--config', str(self.write(production=self.BOOTSTRAP))], fake, installer)
-        return code, out, calls, installer
-
-    def test_the_role_runs_as_the_installer_identity_and_its_kubeconfig_is_removed_on_failure(self):
-        seen = []
-
-        def bootstrapper(argv):
-            # The role reads the installer's kubeconfig copy (roles/common):
-            # the installer identity's, whose token file still exists.
-            copy = json.loads((install.state_dir('ai-sdlc-beta') / 'kubeconfig').read_text())
-            token_file = Path(copy['users'][0]['user']['tokenFile'])
-            seen.append((token_file, token_file.read_text().strip()))
-            return completed(returncode=3)
-
-        fake, installer = registry_cluster(), CopyingInstaller()
-        with patch.object(up, 'run_production_bootstrap', side_effect=bootstrapper), \
-                self.assertRaisesRegex(ValueError, r'production bootstrap \(production.yml\) failed \(exit 3\)'):
-            self.main(['up', '--config', str(self.write(production=self.BOOTSTRAP))], fake, installer)
-        self.assertEqual(len(seen), 1)
-        token_file, token = seen[0]
-        self.assertEqual(token, FAKE_TOKEN)
-        self.assertFalse(token_file.parent.exists())
-        self.assertEqual((install.state_dir('ai-sdlc-beta') / 'kubeconfig').read_text(), 'placeholder\n')
-
-    def test_up_runs_the_role_after_the_installer_and_names_the_manifest_to_install(self):
-        seeded = {'version': 1, 'delivery': {'namespace': 'ai-sdlc-production', 'baseImage': 'x'}}
-        code, out, calls, installer = self.bootstrap_up(variant=seeded)
-        self.assertEqual(code, 0, self.stderr)
-        self.assertEqual([c[0] for c in installer.calls], ['plan', 'local'])
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][:2], ['ansible-playbook', str(up.PRODUCTION_PLAYBOOK)])
-        report = json.loads(out)['productionBootstrap']
-        self.assertIn('set install.projectManifest to ', report['next'])
-        # Once the installed manifest is the variant, nothing is left to do.
-        (self.dir / 'manifest.json').write_text(json.dumps(seeded))
-        code, out, calls, _ = self.bootstrap_up(variant=seeded)
-        self.assertEqual(code, 0)
-        self.assertNotIn('next', json.loads(out)['productionBootstrap'])
-
-    def test_following_the_next_step_converges(self):
-        """up -> set install.projectManifest to the variant -> up: the role
-        (here, the real manifest tool as the role calls it) reads and writes
-        the same file, and nothing is left to do; a new seeded digest asks
-        for one more up."""
-        import openshift_production_manifest
-        example = json.loads((install.ROOT / 'examples/quarkus-super-heroes-rest-villains.project.json').read_text())
-        (self.dir / 'manifest.json').write_text(json.dumps(example))
-        registry = 'image-registry.openshift-image-registry.svc:5000/ai-sdlc-production'
-        digests = ['a' * 64]
-
-        def role(argv):
-            values = json.loads(argv[argv.index('-e') + 1])
-            variant = install.state_dir('ai-sdlc-beta') / 'production/project-manifest.openshift.json'
-            variant.parent.mkdir(parents=True, exist_ok=True)
-            with redirect_stdout(io.StringIO()):
-                code = openshift_production_manifest.main(
-                    ['--manifest', values['ai_sdlc_production_project_manifest'], '--namespace', values['ai_sdlc_production_namespace'],
-                     '--base-image', registry + '/superheroes-jvm-base@sha256:' + digests[-1], '--output', str(variant)])
-            return completed(returncode=code)
-
-        def run(**install_changes):
-            production = dict(self.BOOTSTRAP)
-            with patch.object(up, 'run_production_bootstrap', side_effect=role):
-                code, out = self.main(['up', '--config', str(self.write(production=production, install=install_changes))],
-                                      registry_cluster(), Installer())
-            self.assertEqual(code, 0, self.stderr)
-            return json.loads(out)['productionBootstrap']
-
-        first = run()
-        variant = first['projectManifest']
-        self.assertIn('set install.projectManifest to ' + variant, first['next'])
-        self.assertNotIn('next', run(projectManifest=variant), 'the variant is installed and current')
-        self.assertNotIn('next', run(projectManifest=variant), 'idempotent')
-        digests.append('b' * 64)
-        changed = run(projectManifest=variant)
-        self.assertIn('rerun up', changed['next'])
-        self.assertNotIn('next', run(projectManifest=variant))
-        self.assertTrue(json.loads(Path(variant).read_text())['delivery']['baseImage'].endswith('b' * 64))
-
-    def test_a_failed_role_run_fails_up_after_the_installer(self):
-        with self.assertRaisesRegex(ValueError, 'production bootstrap .* failed .exit 2.'):
-            self.bootstrap_up(returncode=2)
-
-    def test_without_bootstrap_up_never_runs_the_role(self):
-        with patch.object(up, 'run_production_bootstrap') as run:
-            code, out = self.main(['up', '--config', str(self.write())], registry_cluster(), Installer())
-        self.assertEqual(code, 0)
-        run.assert_not_called()
-        self.assertNotIn('productionBootstrap', json.loads(out))
-
-    def test_a_missing_ansible_playbook_is_named(self):
-        with patch.object(up.shutil, 'which', return_value=None), self.assertRaisesRegex(ValueError, 'ansible-playbook on PATH'):
-            up.run_production_bootstrap(['ansible-playbook', 'production.yml'])
-
-
 class AdminGroupTests(Base):
     """#1170: the Group the Tekton CI admission policies exempt as
     administrator, for an identity-provider cluster-admin."""
@@ -2459,6 +2299,491 @@ class CopyingInstaller(Installer):
             state.mkdir(parents=True, exist_ok=True)
             openshift_install.private_copy(source, state / 'kubeconfig')
         return super().__call__(argv, capture)
+
+
+INTEGRATED = 'image-registry.openshift-image-registry.svc:5000/ai-sdlc-production'
+SEEDER_SA = ('serviceaccounts', 'ai-sdlc-production', up.BASE_SEEDER)
+SEEDER_BINDING = ('rolebindings.rbac.authorization.k8s.io', 'ai-sdlc-production', up.BASE_SEEDER)
+
+
+class FakeRole:
+    """ansible-playbook as up runs it: production-seed.yml (before the
+    installer) records the base the registry serves under the tag, pushing
+    only when it does not serve the digest it was told it knows;
+    production.yml runs after the installer. Each run is an event."""
+
+    def __init__(self, fake, events, digest='a' * 64, seed_rc=0, role_rc=0):
+        self.fake, self.events, self.digest, self.seed_rc, self.role_rc = fake, events, digest, seed_rc, role_rc
+        self.pushes, self.interrupt = 0, None
+
+    def __call__(self, argv):
+        values = json.loads(argv[argv.index('-e') + 1])
+        if argv[1] == str(up.SEED_PLAYBOOK):
+            self.events.append(('seed', values))
+            # The push identity exists and is bound while (and only while) the seed runs.
+            account = self.fake.objects.get(SEEDER_SA)
+            binding = self.fake.objects.get(SEEDER_BINDING)
+            assert account and binding, 'the seeder exists during the seed'
+            assert binding['roleRef'] == {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole',
+                                          'name': 'system:image-builder'}, binding
+            assert binding['subjects'] == [{'kind': 'ServiceAccount', 'name': up.BASE_SEEDER,
+                                            'namespace': 'ai-sdlc-production'}], binding
+            if self.interrupt:
+                raise self.interrupt
+            if self.seed_rc:
+                return completed(returncode=self.seed_rc)
+            keep = values.get('ai_sdlc_production_base_keep_digest')
+            digest = keep or 'sha256:' + self.digest
+            if not keep and values.get('ai_sdlc_production_base_known_digest') != digest:
+                self.pushes += 1
+            record = install.state_dir(values['ai_sdlc_cluster']) / 'production/base-image.json'
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({'tag': '0123456789abcdef', 'digest': digest, 'registry': INTEGRATED,
+                                          'image': INTEGRATED + '/superheroes-jvm-base@' + digest, 'kept': bool(keep),
+                                          'stale': bool(keep) and keep != 'sha256:' + self.digest}))
+            return completed()
+        assert argv[1] == str(up.PRODUCTION_PLAYBOOK), argv
+        self.events.append(('role', values))
+        return completed(returncode=self.role_rc)
+
+
+class RecordingInstaller(CopyingInstaller):
+    """The installer, recording each call with the project manifest it
+    reads (content as of the call) and whether the seeder still exists."""
+
+    def __init__(self, fake, events, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fake, self.events = fake, events
+
+    def __call__(self, argv, capture=False):
+        manifest = argv[argv.index('--project-manifest') + 1] if '--project-manifest' in argv else None
+        self.events.append((argv[0], manifest, json.loads(Path(manifest).read_text()) if manifest else None,
+                            SEEDER_SA in self.fake.objects or SEEDER_BINDING in self.fake.objects))
+        return super().__call__(argv, capture)
+
+
+class ProductionBootstrapTests(Base):
+    """production.bootstrap: up seeds the base image before the installer,
+    installs the variant that names it on the same run (#1210), and runs the
+    production role on OpenShift after the installer (#1165)."""
+
+    BOOTSTRAP = {'exposure': 'route', 'appsDomain': 'apps.example.net',
+                 'bootstrap': {'imageRegistryEndpoint': 'default-route-openshift-image-registry.apps.example.net',
+                               'routeCAFile': 'router-ca.pem', 'revision': 'a' * 40}}
+
+    def setUp(self):
+        super().setUp()
+        (self.dir / 'router-ca.pem').write_text('placeholder\n')
+        # The kind manifest (zot registry, node ports): the variant replaces both.
+        self.source = json.loads((install.ROOT / 'examples/quarkus-super-heroes-rest-villains.project.json').read_text())
+        (self.dir / 'manifest.json').write_text(json.dumps(self.source))
+        self.variant = self.dir / ('ocp' + up.MANIFEST_SUFFIX)
+
+    def base(self, digest):
+        return INTEGRATED + '/superheroes-jvm-base@sha256:' + digest
+
+    def run_up(self, fake=None, digest='a' * 64, seed_rc=0, role_rc=0, production=None, **changes):
+        fake = fake or registry_cluster()
+        self.events = []
+        self.role = FakeRole(fake, self.events, digest, seed_rc, role_rc)
+        self.installer = RecordingInstaller(fake, self.events)
+        with patch.object(up, 'run_production_bootstrap', side_effect=self.role):
+            return self.main(['up', '--config', str(self.write(production=production or self.BOOTSTRAP, **changes))],
+                             fake, self.installer)
+
+    def test_schema_and_loader_agree_on_the_bootstrap(self):
+        import jsonschema
+        schema = json.loads(up.SCHEMA.read_text())
+        self.assertEqual(set(schema['properties']['production']['properties']['bootstrap']['properties']),
+                         set(up.PRODUCTION_BOOTSTRAP_FIELDS))
+        base = json.loads(EXAMPLE.read_text())
+        for production in (self.BOOTSTRAP, {'exposure': 'route', 'bootstrap': {}},
+                           {'exposure': 'route', 'bootstrap': {'manifestOutput': 'out/variant.json'}}):
+            config = dict(base, production=production)
+            jsonschema.validate(config, schema)
+            up.validate(config)
+        for name, production in {'nodeport': {'exposure': 'nodeport', 'bootstrap': {}},
+                                 'unknown field': {'exposure': 'route', 'bootstrap': {'token': 'x'}},
+                                 'endpoint scheme': {'exposure': 'route', 'bootstrap': {'imageRegistryEndpoint': 'https://r.example'}},
+                                 'short revision': {'exposure': 'route', 'bootstrap': {'revision': 'main'}},
+                                 'empty output': {'exposure': 'route', 'bootstrap': {'manifestOutput': ''}}}.items():
+            with self.subTest(name):
+                with self.assertRaises(jsonschema.ValidationError):
+                    jsonschema.validate(dict(base, production=production), schema)
+                with self.assertRaises(ValueError):
+                    up.validate(dict(base, production=production))
+        # The role needs the image pipeline and the delivery pusher of the internal registry.
+        # (install.delivery itself requires install.tektonCI.)
+        for change in ({'delivery': False, 'deliveryRegistry': None},
+                       {'deliveryRegistry': {'mode': 'zot'}}):
+            config = copy.deepcopy(dict(base, production=self.BOOTSTRAP))
+            config['install'].update(change)
+            config['install'] = {k: v for k, v in config['install'].items() if v is not None}
+            with self.subTest(change), self.assertRaisesRegex(ValueError, 'production.bootstrap requires install.tektonCI'):
+                up.validate(config)
+
+    def test_the_variant_lives_outside_the_state_directory(self):
+        # Default: beside the configuration file.
+        config = up.load(self.write(production=self.BOOTSTRAP))
+        self.assertEqual(up.production_manifest_variant(config), self.variant.resolve())
+        # An explicit path resolves against the file.
+        (self.dir / 'out').mkdir()
+        production = copy.deepcopy(self.BOOTSTRAP)
+        production['bootstrap']['manifestOutput'] = 'out/variant.json'
+        config = up.load(self.write(production=production))
+        self.assertEqual(up.production_manifest_variant(config), (self.dir / 'out/variant.json').resolve())
+        # Neither the variant nor the source may live where down deletes them (#1210 comment).
+        state = install.state_dir('ai-sdlc-beta')
+        state.mkdir(parents=True)
+        (state / 'production').mkdir()
+        (state / 'production/project-manifest.openshift.json').write_text(json.dumps(self.source))
+        production['bootstrap']['manifestOutput'] = str(state / 'production/variant.json')
+        with self.assertRaisesRegex(ValueError, 'production.bootstrap.manifestOutput must not be inside the state directory'):
+            up.load(self.write(production=production))
+        with self.assertRaisesRegex(ValueError, 'install.projectManifest must not be inside the state directory'):
+            up.load(self.write(production=self.BOOTSTRAP,
+                               install={'projectManifest': str(state / 'production/project-manifest.openshift.json')}))
+
+    def test_a_symlinked_missing_directory_or_non_variant_output_is_refused_before_any_change(self):
+        production = copy.deepcopy(self.BOOTSTRAP)
+        (self.dir / 'elsewhere.json').write_text(json.dumps(self.source))
+        os.symlink(self.dir / 'elsewhere.json', self.dir / 'link.json')
+        cases = (('link.json', 'must not be a symbolic link'),
+                 ('missing/variant.json', 'directory of production.bootstrap.manifestOutput does not exist'),
+                 ('elsewhere.json', 'exists and is not a project manifest variant'),
+                 ('.', 'exists and is not a project manifest variant'))
+        for target, message in cases:
+            production['bootstrap']['manifestOutput'] = target
+            path = self.write(production=production)
+            with self.subTest(target), self.assertRaisesRegex(ValueError, message):
+                up.load(path)
+            fake = registry_cluster()
+            with self.subTest(target + ' up'), self.assertRaisesRegex(ValueError, message):
+                self.run_up(fake, production=production)
+            self.assertEqual(fake.mutations, [])
+            self.assertEqual(self.events, [])
+            # down and status never write the variant: no refusal there.
+            self.assertEqual(up.load(path, 'down')['production']['bootstrap']['manifestOutput'],
+                             str((self.dir / target).parent.resolve() / Path(target).name) if target != '.'
+                             else str(self.dir.resolve() / '.'))
+        self.assertEqual((self.dir / 'elsewhere.json').read_text(), json.dumps(self.source))
+        # An existing variant is accepted.
+        production['bootstrap']['manifestOutput'] = 'variant.json'
+        (self.dir / 'variant.json').write_text(json.dumps(dict(self.source, delivery=dict(
+            self.source['delivery'], registry=INTEGRATED, baseImage=self.base('c' * 64)))))
+        up.load(self.write(production=production))
+
+    def test_the_variant_never_overwrites_the_configuration_or_a_file_it_names(self):
+        for name, target in (('the configuration file', 'ocp.json'), ('kubeconfig', 'kubeconfig'),
+                             ('production.bootstrap.routeCAFile', 'router-ca.pem'),
+                             ('install.modelUpstream', 'upstream.json')):
+            production = copy.deepcopy(self.BOOTSTRAP)
+            production['bootstrap']['manifestOutput'] = target
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'manifestOutput must not be ' + name):
+                up.load(self.write(production=production))
+
+    def test_a_duplicate_field_in_the_source_is_refused_before_any_change(self):
+        text = json.dumps(self.source)
+        (self.dir / 'manifest.json').write_text('{"version": "x", ' + text[1:])
+        fake = registry_cluster()
+        with self.assertRaisesRegex(ValueError, 'Duplicate project manifest field'):
+            self.run_up(fake)
+        self.assertEqual(self.events, [])
+        self.assertEqual(fake.mutations, [])
+
+    def test_plan_seeds_before_the_installer_and_names_each_identity(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            up.main(['up', '--config', str(self.write(production=self.BOOTSTRAP)), '--plan'], runner=None, installer=None)
+        plan = json.loads(out.getvalue())
+        names = [s['step'] for s in plan['steps']]
+        self.assertEqual(names[-3:], ['installer-identity', 'production-seed', 'installer'])
+        seed = plan['steps'][-2]
+        self.assertEqual(seed['identity'], 'admin')
+        self.assertIn('system:serviceaccount:ai-sdlc-production:' + up.BASE_SEEDER, seed['pushesAs'])
+        self.assertIn('system:image-builder in ai-sdlc-production only', seed['pushesAs'])
+        self.assertEqual([(i['kind'], i['metadata']['namespace'], i['metadata']['name']) for i in seed['createIfAbsent']],
+                         [('ServiceAccount', 'ai-sdlc-production', up.BASE_SEEDER),
+                          ('RoleBinding', 'ai-sdlc-production', up.BASE_SEEDER)])
+        self.assertEqual(seed['createIfAbsent'][1]['roleRef']['name'], 'system:image-builder')
+        self.assertEqual(len(seed['deleteAfter']), 2)
+        self.assertEqual(seed['run'][:2], ['ansible-playbook', str(up.SEED_PLAYBOOK)])
+        values = json.loads(seed['run'][seed['run'].index('-e') + 1])
+        self.assertEqual(values['ai_sdlc_production_base_pusher'], 'ai-sdlc-production/' + up.BASE_SEEDER)
+        self.assertEqual(values['ai_sdlc_production_seed_kubeconfig'], str((self.dir / 'kubeconfig').resolve()))
+        self.assertEqual(values['ai_sdlc_production_seed_context'], 'admin')
+        self.assertNotIn('ai_sdlc_production_base_known_digest', values, 'no variant yet')
+        self.assertTrue(seed['writes'].startswith(str(self.variant.resolve())))
+        # The installer installs the variant on this run; the plan identities name the push identity.
+        installer_step = plan['steps'][-1]
+        self.assertEqual(installer_step['identity'], 'installer')
+        run = installer_step['run']
+        self.assertEqual(run[run.index('--project-manifest') + 1], str(self.variant.resolve()))
+        self.assertIn('baseImagePush', plan['identities'])
+        production = plan['production']
+        run = production['bootstrap']['run']
+        self.assertEqual(run[:2], ['ansible-playbook', str(up.PRODUCTION_PLAYBOOK)])
+        values = json.loads(run[run.index('-e') + 1])
+        self.assertEqual(values, {
+            'ai_sdlc_cluster': 'ai-sdlc-beta', 'ai_sdlc_production_platform': 'openshift',
+            'ai_sdlc_production_exposure': 'route', 'ai_sdlc_production_namespace': 'ai-sdlc-production',
+            'ai_sdlc_production_apps_domain': 'apps.example.net', 'ai_sdlc_production_runtime_class': 'kata',
+            'ai_sdlc_production_image_registry_endpoint': 'default-route-openshift-image-registry.apps.example.net',
+            'ai_sdlc_production_route_ca_file': str((self.dir / 'router-ca.pem').resolve()),
+            'ai_sdlc_production_revision': 'a' * 40})
+        self.assertEqual(production['bootstrap']['projectManifest'], str(self.variant.resolve()))
+        self.assertTrue(up.PRODUCTION_PLAYBOOK.is_file() and up.SEED_PLAYBOOK.is_file())
+        # Once a variant exists, the plan names the digest the seed reuses.
+        self.variant.write_text(json.dumps(dict(self.source, delivery=dict(self.source['delivery'], registry=INTEGRATED,
+                                                                            baseImage=self.base('c' * 64)))))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            up.main(['up', '--config', str(self.write(production=self.BOOTSTRAP)), '--plan'], runner=None, installer=None)
+        seed = json.loads(out.getvalue())['steps'][-2]
+        values = json.loads(seed['run'][seed['run'].index('-e') + 1])
+        self.assertEqual(values['ai_sdlc_production_base_known_digest'], 'sha256:' + 'c' * 64)
+
+    def test_one_up_seeds_then_installs_the_variant_then_runs_the_role(self):
+        fake = registry_cluster()
+        code, out = self.run_up(fake)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual([e[0] for e in self.events], ['plan', 'seed', 'local', 'role'])
+        # The offline validation read a temporary variant (the integrated
+        # registry, a placeholder digest), removed afterwards.
+        _, checked, content, _ = self.events[0]
+        self.assertNotEqual(checked, str(self.variant))
+        self.assertFalse(Path(checked).exists())
+        self.assertEqual(content['delivery']['registry'], INTEGRATED)
+        self.assertEqual(content['delivery']['baseImage'], INTEGRATED + '/superheroes-jvm-base@' + up.PLACEHOLDER_DIGEST)
+        # The seed: as the administrator, before any installer token, as the seeder.
+        values = self.events[1][1]
+        self.assertEqual(values['ai_sdlc_production_seed_kubeconfig'], str((self.dir / 'kubeconfig').resolve()))
+        self.assertEqual((values['ai_sdlc_production_seed_context'], values['ai_sdlc_production_seed_cluster_uid']),
+                         ('admin', UID))
+        self.assertEqual(values['ai_sdlc_production_base_pusher'], 'ai-sdlc-production/' + up.BASE_SEEDER)
+        self.assertNotIn('ai_sdlc_production_project_manifest', values)
+        # The role after the installer keeps the digest the installer just bound.
+        self.assertEqual(self.events[3][1]['ai_sdlc_production_base_keep_digest'], 'sha256:' + 'a' * 64)
+        # The installer's first install already binds the seeded digest; the seeder is gone by then.
+        _, installed, content, seeder_present = self.events[2]
+        self.assertEqual(installed, str(self.variant.resolve()))
+        self.assertFalse(seeder_present)
+        self.assertEqual(content['delivery']['baseImage'], self.base('a' * 64))
+        self.assertEqual(content['delivery']['registry'], INTEGRATED)
+        self.assertNotIn('nodePort', content['delivery']['modules'][0])
+        self.assertEqual(content['delivery']['modules'][0]['name'], self.source['delivery']['modules'][0]['name'])
+        # The seeder: created (account, then binding), waited for, deleted (binding, then account).
+        seeder = [m for m in fake.mutations if len(m) == 3 and m[2] == up.BASE_SEEDER]
+        self.assertEqual(seeder, [('create', 'ServiceAccount', up.BASE_SEEDER), ('create', 'RoleBinding', up.BASE_SEEDER),
+                                  ('delete', 'rolebindings.rbac.authorization.k8s.io', up.BASE_SEEDER),
+                                  ('delete', 'serviceaccounts', up.BASE_SEEDER)])
+        checks = [c for c in fake.calls if c[7:9] == ['auth', 'can-i'] and '--as' in c]
+        self.assertEqual(checks[0][9:], ['update', 'imagestreams.image.openshift.io', '--subresource', 'layers', '-n',
+                                         'ai-sdlc-production', '--as',
+                                         'system:serviceaccount:ai-sdlc-production:' + up.BASE_SEEDER])
+        self.assertEqual(len(checks), up.ADMIN_GROUP_CONFIRMATIONS, 'consecutive checks after a create')
+        # The source manifest is never touched; the summary asks for nothing more.
+        self.assertEqual(json.loads((self.dir / 'manifest.json').read_text()), self.source)
+        report = json.loads(out)
+        seed = report['productionSeed']
+        self.assertEqual((seed['baseImage'], seed['projectManifest'], seed['changed'], seed['installationExisted']),
+                         (self.base('a' * 64), str(self.variant.resolve()), True, False))
+        self.assertNotIn('next', report['productionBootstrap'])
+        self.assertEqual(report['productionBootstrap']['projectManifest'], str(self.variant.resolve()))
+        self.assertNotIn('projectManifest', ' '.join(report['next']))
+        self.assertEqual(self.role.pushes, 1)
+
+    def test_a_rerun_pushes_nothing_and_changes_nothing(self):
+        fake = registry_cluster()
+        self.assertEqual(self.run_up(fake)[0], 0, self.stderr)
+        written = self.variant.read_text()
+        fake.release = 'deployed'
+        # Even with the state directory gone, the variant names the digest to reuse.
+        (install.state_dir('ai-sdlc-beta') / 'production/base-image.json').unlink()
+        code, out = self.run_up(fake)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(self.events[1][1]['ai_sdlc_production_base_known_digest'], 'sha256:' + 'a' * 64)
+        self.assertEqual(self.role.pushes, 0)
+        self.assertEqual(self.variant.read_text(), written)
+        seed = json.loads(out)['productionSeed']
+        self.assertEqual((seed['changed'], seed['installationExisted']), (False, True))
+        self.assertEqual(self.events[2][1], str(self.variant.resolve()))
+        # Only one confirmation once the seeder's binding was not just created.
+        self.assertEqual(json.loads(out)['productionSeed']['seeder'], {
+            'RoleBinding ai-sdlc-production/' + up.BASE_SEEDER: 'deleted',
+            'ServiceAccount ai-sdlc-production/' + up.BASE_SEEDER: 'deleted'})
+
+    def test_install_project_manifest_naming_the_variant_converges(self):
+        """An operator who pointed install.projectManifest at the variant
+        (the earlier two-step flow) keeps working: it is its own source."""
+        fake = registry_cluster()
+        self.assertEqual(self.run_up(fake)[0], 0, self.stderr)
+        written = self.variant.read_text()
+        fake.release = 'deployed'
+        code, out = self.run_up(fake, install={'projectManifest': self.variant.name})
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(self.variant.read_text(), written)
+        self.assertFalse(json.loads(out)['productionSeed']['changed'])
+
+    def test_a_base_tag_change_on_an_existing_installation_keeps_the_installed_digest(self):
+        """A new Containerfile (another tag) while an installation binds the
+        variant: the installed digest is kept (no build), both the seed and
+        the role are told so, and up warns that the base is stale."""
+        fake = registry_cluster()
+        self.assertEqual(self.run_up(fake)[0], 0, self.stderr)
+        written = self.variant.read_text()
+        fake.release = 'deployed'
+        code, out = self.run_up(fake, digest='b' * 64)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(self.role.pushes, 0, 'nothing built or copied')
+        self.assertEqual(self.variant.read_text(), written, 'the variant keeps naming the installed base')
+        self.assertEqual(self.events[1][1]['ai_sdlc_production_base_keep_digest'], 'sha256:' + 'a' * 64)
+        self.assertEqual(self.events[3][0], 'role')
+        self.assertEqual(self.events[3][1]['ai_sdlc_production_base_keep_digest'], 'sha256:' + 'a' * 64)
+        report = json.loads(out)
+        self.assertEqual(report['productionSeed']['keptBase'], self.base('a' * 64))
+        self.assertIn('is not the current base image', report['productionSeed']['baseWarning'])
+        self.assertIn(report['productionSeed']['baseWarning'], report['warnings'])
+        self.assertIn('down, then up', report['productionSeed']['baseWarning'])
+        # Without an installation (after down) the current base is built and written.
+        fake.release = None
+        code, out = self.run_up(fake, digest='b' * 64)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertNotIn('ai_sdlc_production_base_keep_digest', self.events[1][1])
+        self.assertEqual(self.role.pushes, 1)
+        self.assertEqual(json.loads(self.variant.read_text())['delivery']['baseImage'], self.base('b' * 64))
+
+    def test_an_interrupted_seed_removes_the_seeder_and_writes_no_variant(self):
+        for interrupt in (KeyboardInterrupt(), SystemExit(143)):
+            with self.subTest(type(interrupt).__name__):
+                fake = registry_cluster()
+                self.events = []
+                self.role = FakeRole(fake, self.events)
+                self.role.interrupt = interrupt
+                with patch.object(up, 'run_production_bootstrap', side_effect=self.role), \
+                        self.assertRaises(type(interrupt)):
+                    self.main(['up', '--config', str(self.write(production=self.BOOTSTRAP))], fake,
+                              RecordingInstaller(fake, self.events))
+                self.assertEqual([e[0] for e in self.events], ['plan', 'seed'])
+                self.assertNotIn(SEEDER_SA, fake.objects)
+                self.assertNotIn(SEEDER_BINDING, fake.objects)
+                self.assertFalse(self.variant.exists())
+
+    def test_a_failed_seeder_removal_never_hides_the_seed_failure(self):
+        fake = registry_cluster()
+        fake.fail_deletes = {('rolebindings.rbac.authorization.k8s.io', up.BASE_SEEDER)}
+        with self.assertRaisesRegex(ValueError, r'failed \(exit 4\) before the installer'):
+            self.run_up(fake, seed_rc=4)
+        self.assertIn('cannot remove the base image seeder', self.stderr)
+        self.assertIn('down or the next up removes it', self.stderr)
+
+    def test_a_failed_seed_stops_before_the_installer_and_removes_the_seeder(self):
+        fake = registry_cluster()
+        with self.assertRaisesRegex(ValueError, r'base image seed \(production-seed.yml\) failed \(exit 4\) before the installer'):
+            self.run_up(fake, seed_rc=4)
+        self.assertEqual([e[0] for e in self.events], ['plan', 'seed'])
+        self.assertNotIn(SEEDER_SA, fake.objects)
+        self.assertNotIn(SEEDER_BINDING, fake.objects)
+        self.assertFalse(self.variant.exists())
+
+    def test_a_seeder_up_did_not_create_is_refused_before_the_seed(self):
+        fake = registry_cluster()
+        fake.add({'kind': 'ServiceAccount', 'metadata': {'name': up.BASE_SEEDER, 'namespace': 'ai-sdlc-production'}})
+        with self.assertRaisesRegex(ValueError, 'exists but up did not create it, so it cannot be the base image seeder'):
+            self.run_up(fake)
+        self.assertEqual([e[0] for e in self.events], ['plan'])
+        self.assertIn(SEEDER_SA, fake.objects, 'never deleted')
+        self.assertNotIn(SEEDER_BINDING, fake.objects)
+
+    def test_kubeconfig_mode_applies_the_production_namespace_before_the_seed(self):
+        fake = registry_cluster()
+        code, _ = self.run_up(fake, installerIdentity={'mode': 'kubeconfig'})
+        self.assertEqual(code, 0, self.stderr)
+        self.assertIn(('apply', 'Namespace', 'ai-sdlc-production'), fake.mutations)
+        self.assertLess(fake.mutations.index(('apply', 'Namespace', 'ai-sdlc-production')),
+                        fake.mutations.index(('create', 'ServiceAccount', up.BASE_SEEDER)))
+        self.assertEqual([e[0] for e in self.events], ['plan', 'seed', 'local', 'role'])
+
+    def test_the_role_runs_as_the_installer_identity_and_its_kubeconfig_is_removed_on_failure(self):
+        seen = []
+        fake = registry_cluster()
+        events = []
+        seed = FakeRole(fake, events)
+
+        def bootstrapper(argv):
+            if argv[1] == str(up.SEED_PLAYBOOK):
+                # Before the installer: no installer token exists yet.
+                self.assertEqual(fake.tokens_minted, 0)
+                return seed(argv)
+            # The role reads the installer's kubeconfig copy (roles/common):
+            # the installer identity's, whose token file still exists.
+            copy = json.loads((install.state_dir('ai-sdlc-beta') / 'kubeconfig').read_text())
+            token_file = Path(copy['users'][0]['user']['tokenFile'])
+            seen.append((token_file, token_file.read_text().strip()))
+            return completed(returncode=3)
+
+        with patch.object(up, 'run_production_bootstrap', side_effect=bootstrapper), \
+                self.assertRaisesRegex(ValueError, r'production bootstrap \(production.yml\) failed \(exit 3\)'):
+            self.main(['up', '--config', str(self.write(production=self.BOOTSTRAP))], fake, CopyingInstaller())
+        self.assertEqual(len(seen), 1)
+        token_file, token = seen[0]
+        self.assertEqual(token, FAKE_TOKEN)
+        self.assertFalse(token_file.parent.exists())
+        self.assertEqual((install.state_dir('ai-sdlc-beta') / 'kubeconfig').read_text(), 'placeholder\n')
+
+    def test_a_failed_role_run_fails_up_after_the_installer(self):
+        with self.assertRaisesRegex(ValueError, 'production bootstrap .* failed .exit 2.'):
+            self.run_up(role_rc=2)
+        self.assertEqual([e[0] for e in self.events], ['plan', 'seed', 'local', 'role'])
+
+    def test_down_keeps_the_variant_and_removes_a_leftover_seeder(self):
+        fake = registry_cluster()
+        self.assertEqual(self.run_up(fake)[0], 0, self.stderr)
+        written = self.variant.read_text()
+        fake.release = 'deployed'
+        # An interrupted seed left its account behind.
+        fake.add(up.seeder_objects(up.load(self.dir / 'ocp.json'), UID)[0][1])
+        code, out = self.main(['down', '--config', str(self.dir / 'ocp.json'), '--yes'], fake)
+        self.assertEqual(code, 0, self.stderr)
+        plan = json.loads(out[:out.index('\n}\n') + 2])
+        self.assertTrue(any(str(self.variant.resolve()) in kept for kept in plan['kept']))
+        self.assertEqual(plan['baseSeeder'], [{'resource': 'serviceaccounts', 'name': up.BASE_SEEDER,
+                                               'namespace': 'ai-sdlc-production'}])
+        self.assertNotIn(SEEDER_SA, fake.objects)
+        self.assertFalse(install.state_dir('ai-sdlc-beta').exists(), 'down forgets the state directory')
+        self.assertEqual(self.variant.read_text(), written, 'down keeps the variant the next up reuses')
+        # The next up, on the same cluster, reuses the base the variant names.
+        code, _ = self.run_up(fake)
+        self.assertEqual(code, 0, self.stderr)
+        self.assertEqual(self.role.pushes, 0)
+        self.assertEqual(self.events[2][1], str(self.variant.resolve()))
+
+    def test_down_removes_a_leftover_seeder_after_bootstrap_is_dropped(self):
+        fake = registry_cluster()
+        self.assertEqual(self.run_up(fake)[0], 0, self.stderr)
+        config = up.load(self.dir / 'ocp.json')
+        for _, item in up.seeder_objects(config, UID):
+            fake.add(item)
+        # The file no longer selects production.bootstrap.
+        code, out = self.main(['down', '--config', str(self.write(production={'exposure': 'route'})), '--yes'], fake)
+        self.assertEqual(code, 0, self.stderr)
+        plan = json.loads(out[:out.index('\n}\n') + 2])
+        self.assertEqual([i['resource'] for i in plan['baseSeeder']],
+                         ['rolebindings.rbac.authorization.k8s.io', 'serviceaccounts'])
+        self.assertNotIn(SEEDER_SA, fake.objects)
+        self.assertNotIn(SEEDER_BINDING, fake.objects)
+
+    def test_without_bootstrap_up_never_runs_the_role(self):
+        with patch.object(up, 'run_production_bootstrap') as run:
+            code, out = self.main(['up', '--config', str(self.write())], registry_cluster(), Installer())
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        self.assertNotIn('productionBootstrap', json.loads(out))
+        self.assertNotIn('productionSeed', json.loads(out))
+
+    def test_a_missing_ansible_playbook_is_named(self):
+        with patch.object(up.shutil, 'which', return_value=None), self.assertRaisesRegex(ValueError, 'ansible-playbook on PATH'):
+            up.run_production_bootstrap(['ansible-playbook', 'production.yml'])
 
 
 class InstallerIdentityTests(Base):
