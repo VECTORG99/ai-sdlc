@@ -347,7 +347,21 @@ class FakeCluster:
             self.mutations.append(('patch',) + tuple(args[1:3]))
             item = self.find(ALIASES.get(args[1], args[1]), args[2])
             patch_body = json.loads(args[args.index('-p') + 1])
-            if args[1] == 'namespace':
+            if args[1] == 'namespace' and patch_body[0]['path'] == '/metadata/uid':
+                # #1251: the administrator aligns Pod Security labels only,
+                # guarded by the UID and the fresh resourceVersion.
+                if (patch_body[0]['value'] != item['metadata'].get('uid')
+                        or patch_body[1]['value'] != item['metadata'].get('resourceVersion')):
+                    return completed('', 1, 'the server rejected our request: test operation failed')
+                for op in patch_body[2:]:
+                    assert op['op'] == 'add'
+                    if op['path'] == '/metadata/labels':
+                        item['metadata'].setdefault('labels', {})
+                        continue
+                    key = op['path'][len('/metadata/labels/'):].replace('~1', '/').replace('~0', '~')
+                    assert key.startswith(up.installer_identity.POD_SECURITY_PREFIX)
+                    item['metadata'].setdefault('labels', {})[key] = op['value']
+            elif args[1] == 'namespace':
                 # openshift_install.align_verifier_mcs: test, then replace.
                 assert args[args.index('--type') + 1] == 'json'
                 test, change = patch_body
@@ -3149,9 +3163,25 @@ class InstallerIdentityTests(Base):
             'meta.helm.sh/release-name': 'ai-sdlc', 'meta.helm.sh/release-namespace': 'ai-sdlc-runtime'}}})
         fake.add({'kind': 'Namespace', 'metadata': {'name': 'ai-sdlc-production', 'labels': {'team': 'x'}}})
         _, _, report = self.up(fake)
-        self.assertEqual({k: v for k, v in report['installerIdentity']['namespaces'].items() if v == 'present'},
-                         {'ai-sdlc-ci': 'present', 'ai-sdlc-executors': 'present', 'ai-sdlc-production': 'present'})
-        self.assertEqual(fake.find('namespaces', 'ai-sdlc-production')['metadata']['labels'], {'team': 'x'})
+        self.assertEqual({k: v for k, v in report['installerIdentity']['namespaces'].items() if v.startswith('present')},
+                         {'ai-sdlc-ci': 'present (pod security labels aligned: pod-security.kubernetes.io/audit, '
+                                        'pod-security.kubernetes.io/enforce, pod-security.kubernetes.io/enforce-version, '
+                                        'pod-security.kubernetes.io/warn)',
+                          'ai-sdlc-executors': 'present',
+                          'ai-sdlc-production': 'present (pod security labels aligned: pod-security.kubernetes.io/audit, '
+                                                'pod-security.kubernetes.io/warn)'})
+        # Only warn and audit change (#1251): an operator's enforce choice is kept.
+        labels = fake.find('namespaces', 'ai-sdlc-production')['metadata']['labels']
+        self.assertEqual(labels['team'], 'x')
+        self.assertEqual({k: v for k, v in labels.items() if k.startswith('pod-security')},
+                         {'pod-security.kubernetes.io/warn': 'restricted', 'pod-security.kubernetes.io/audit': 'restricted'})
+        fake = FakeCluster(pipelines_ready=True)
+        fake.add({'kind': 'Namespace', 'metadata': {'name': 'ai-sdlc-production', 'labels': {
+            'pod-security.kubernetes.io/enforce': 'baseline', 'pod-security.kubernetes.io/warn': 'baseline'}}})
+        _, _, report = self.up(fake)
+        labels = fake.find('namespaces', 'ai-sdlc-production')['metadata']['labels']
+        self.assertEqual(labels['pod-security.kubernetes.io/enforce'], 'baseline', 'never tightened silently')
+        self.assertEqual(labels['pod-security.kubernetes.io/warn'], 'restricted')
 
     def test_a_namespace_prepared_by_an_earlier_up_is_not_a_foreign_installation(self):
         fake = FakeCluster(pipelines_ready=True)
@@ -3163,6 +3193,92 @@ class InstallerIdentityTests(Base):
         self.assertTrue(up.foreign_installation(cluster, 'another-cluster'))
         fake.add({'kind': 'Namespace', 'metadata': {'name': 'ai-sdlc-runtime', 'annotations': {up.OWNER_ANNOTATION: UID}}})
         self.assertTrue(up.foreign_installation(cluster, UID), 'only up\'s preparation is excused')
+
+    def test_every_server_side_applied_namespace_is_prepared_with_its_pod_security_labels(self):
+        # #1251, drift-proof: each Namespace the installer applies server-side
+        # with Pod Security labels, rendered from its own source.
+        import vulnerability_intake_install
+        intake = Path(vulnerability_intake_install.DESIRED, 'namespace.yaml').read_text()
+        sources = {'ai-sdlc-vuln-intake': intake, 'ai-sdlc-production': None}
+        config = up.load(self.write())
+        prepared = {i['metadata']['name']: i for i in up.prepared_namespace_objects(config, UID)}
+        psa = lambda labels: {k: v for k, v in labels.items() if k.partition('/')[0] == PSA_DOMAIN}
+        for name, text in sources.items():
+            with self.subTest(name):
+                expected = (dict(line.strip().split(': ', 1) for line in text.splitlines()
+                                 if line.strip().partition('/')[0] == PSA_DOMAIN)
+                            if text else psa(up.install.PRODUCTION_NAMESPACE_LABELS))
+                self.assertEqual(psa(prepared[name]['metadata']['labels']), expected)
+
+    def test_the_ci_namespace_is_prepared_with_the_catalog_pod_security_labels(self):
+        # #1251: created without them, OpenShift's label synchronizer takes
+        # warn and audit and the installer's server-side apply conflicts.
+        import tekton_ci_install
+        raw, _ = tekton_ci_install.ci_manifests('openshift', **tekton_ci_install.openshift_options(
+            'kata', None, None, ['ai-sdlc-admins'], ['system:serviceaccount:ai-sdlc-system:ai-sdlc-installer']))
+        catalog = [line.strip().split(': ', 1) for line in raw['namespace.yaml'].decode().splitlines()
+                   if line.strip().partition('/')[0] == PSA_DOMAIN]
+        config = up.load(self.write())
+        ci = next(i for i in up.prepared_namespace_objects(config, UID) if i['metadata']['name'] == 'ai-sdlc-ci')
+        self.assertEqual({k: v for k, v in ci['metadata']['labels'].items() if k.partition('/')[0] == PSA_DOMAIN},
+                         dict(catalog))
+
+    def test_a_prepared_ci_namespace_synchronized_to_baseline_is_aligned_by_the_administrator(self):
+        fake = FakeCluster(pipelines_ready=True)
+        config = up.load(self.write())
+        for item in up.prepared_namespace_objects(config, UID):
+            item = copy.deepcopy(item)
+            if item['metadata']['name'] == 'ai-sdlc-ci':
+                for key in ('pod-security.kubernetes.io/warn', 'pod-security.kubernetes.io/audit'):
+                    item['metadata']['labels'][key] = 'baseline'
+            fake.add(item)
+        _, _, report = self.up(fake)
+        state = report['installerIdentity']['namespaces']['ai-sdlc-ci']
+        self.assertIn('pod security labels aligned', state)
+        labels = fake.find('namespaces', 'ai-sdlc-ci')['metadata']['labels']
+        self.assertEqual((labels['pod-security.kubernetes.io/warn'], labels['pod-security.kubernetes.io/audit']),
+                         ('restricted', 'restricted'))
+        self.assertEqual(report['installerIdentity']['namespaces']['ai-sdlc-runtime'], 'present')
+
+    def test_forced_label_sync_is_refused_and_a_replaced_namespace_is_not_patched(self):
+        for case in ('forced', 'replaced', 'synchronized', 'unlabelled'):
+            with self.subTest(case):
+                fake = FakeCluster(pipelines_ready=True)
+                config = up.load(self.write())
+                for item in up.prepared_namespace_objects(config, UID):
+                    item = copy.deepcopy(item)
+                    if item['metadata']['name'] == 'ai-sdlc-ci':
+                        item['metadata']['labels']['pod-security.kubernetes.io/warn'] = 'baseline'
+                        item['metadata'].update(resourceVersion='5', uid='ci-1')
+                        if case == 'forced':
+                            item['metadata']['labels'][up.PSA_LABEL_SYNC] = 'true'
+                        if case == 'unlabelled':
+                            del item['metadata']['labels']
+                    fake.add(item)
+                real = up.ensure_installer_identity
+
+                def meanwhile(cluster, planned):
+                    ns = fake.find('namespaces', 'ai-sdlc-ci')['metadata']
+                    if case == 'replaced':
+                        ns.update(uid='ci-2', resourceVersion='9')
+                    if case == 'synchronized':
+                        ns['resourceVersion'] = '6'  # a controller's update
+                    return real(cluster, planned)
+                up.ensure_installer_identity = meanwhile
+                try:
+                    if case in ('forced', 'replaced'):
+                        with self.assertRaisesRegex(ValueError, 'podSecurityLabelSync=true' if case == 'forced'
+                                                    else 'deleted or replaced since up read it'):
+                            self.up(fake)
+                        labels = fake.find('namespaces', 'ai-sdlc-ci')['metadata']['labels']
+                        self.assertEqual(labels['pod-security.kubernetes.io/warn'], 'baseline')
+                    else:
+                        _, _, report = self.up(fake)
+                        self.assertIn('aligned', report['installerIdentity']['namespaces']['ai-sdlc-ci'])
+                        labels = fake.find('namespaces', 'ai-sdlc-ci')['metadata']['labels']
+                        self.assertEqual(labels['pod-security.kubernetes.io/warn'], 'restricted')
+                finally:
+                    up.ensure_installer_identity = real
 
     def test_an_identity_object_up_did_not_create_is_refused_before_any_change(self):
         for kind, name, namespace in (('Namespace', 'ai-sdlc-system', None), ('ServiceAccount', 'ai-sdlc-installer', 'ai-sdlc-system'),
@@ -4475,6 +4591,9 @@ class InstallerClusterRoleTests(unittest.TestCase):
         # The residual paths, as the plan prints them (escalationNote).
         self.assertIn('**Residual escalation paths.** ' + up.installer_identity.ESCALATION_NOTE + '\n', text)
         self.assertIn('State: unit-tested only', text)
+
+
+PSA_DOMAIN = up.installer_identity.POD_SECURITY_PREFIX.rstrip('/')
 
 
 class TransientReadRetryTests(unittest.TestCase):

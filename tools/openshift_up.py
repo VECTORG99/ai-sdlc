@@ -1953,8 +1953,9 @@ def plan_installer_identity(cluster, config, cluster_uid):
     installation's, or an object of that name up did not create, is refused:
     the identity would gain rights in someone else's namespace, or whoever
     owns the object could mint tokens of, or rebind, the identity."""
-    planned = {'namespaces': [], 'objects': [], 'clusterUID': cluster_uid, 'clusterName': config['cluster']}
     production = installer_identity.production_namespace(config)
+    planned = {'namespaces': [], 'objects': [], 'clusterUID': cluster_uid, 'clusterName': config['cluster'],
+               'production': production}
     for item in prepared_namespace_objects(config, cluster_uid):
         name = item['metadata']['name']
         current = cluster.get('namespaces', name)
@@ -1976,15 +1977,75 @@ def plan_installer_identity(cluster, config, cluster_uid):
     return planned
 
 
+PSA_LABEL_SYNC = 'security.openshift.io/scc.podSecurityLabelSync'
+
+
 def ensure_installer_identity(cluster, planned):
     """Create the absent namespaces, then what is absent of the identity;
     bring the rules and subjects of the objects up owns to this version's
     (kubectl replace, guarded by the resourceVersion read in the plan)."""
     report, namespaces = {}, {}
     for item, current in planned['namespaces']:
+        name = item['metadata']['name']
         if current is None:
             cluster.create(item)
-        namespaces[item['metadata']['name']] = 'created' if current is None else 'present'
+            namespaces[name] = 'created'
+            continue
+        namespaces[name] = 'present'
+        # A namespace prepared before its Pod Security labels were (#1251):
+        # OpenShift's label synchronizer owns warn and audit, and the
+        # installer's server-side apply of the catalog conflicts with it. As
+        # the administrator, set the labels the installer applies (only
+        # restricted / latest values, as the guard permits the installer).
+        # Only the namespaces the installer applies server-side with these
+        # labels (CI, vulnerability intake, production); only the Pod
+        # Security keys change, every other label stays as it is.
+        # Production (install.ensure_production_namespace) is not the
+        # installation's: only warn and audit, which the synchronizer sets, are
+        # taken over; an enforce level someone chose is left as it is (the
+        # installer's apply then refuses it, as before).
+        wanted = {k: v for k, v in (item['metadata'].get('labels') or {}).items()
+                  if k.startswith(installer_identity.POD_SECURITY_PREFIX)}
+        if name == planned.get('production'):
+            wanted = {k: v for k, v in wanted.items() if k.rsplit('/', 1)[1].split('-')[0] in ('warn', 'audit')}
+        elif name not in installer_identity.SERVER_SIDE_POD_SECURITY_NAMESPACES:
+            wanted = {}
+        labels = _meta(current).get('labels') or {}
+        drift = {k: v for k, v in wanted.items() if labels.get(k) != v}
+        if drift:
+            # Re-read right before the change (the plan read it minutes ago;
+            # controllers such as the label synchronizer update it): the
+            # same namespace (its UID), not one deleted and recreated
+            # meanwhile, and the patch tests the fresh resourceVersion.
+            fresh = cluster.get('namespaces', name)
+            if fresh is None or _meta(fresh).get('uid') != _meta(current).get('uid'):
+                raise ValueError('Namespace ' + name + ' was deleted or replaced since up read it; its labels were not '
+                                 'changed. Rerun up')
+            labels = _meta(fresh).get('labels') or {}
+            drift = {k: v for k, v in wanted.items() if labels.get(k) != v}
+        if drift:
+            if labels.get(PSA_LABEL_SYNC) == 'true':
+                # Forced synchronization: the synchronizer reapplies warn and
+                # audit over any manager, so the installer's apply would
+                # conflict again. The owner's choice is not changed.
+                raise ValueError('Namespace ' + name + ' sets ' + PSA_LABEL_SYNC + '=true, so OpenShift keeps '
+                                 'overwriting its Pod Security warn and audit labels and the installer\'s apply '
+                                 'conflicts with it. Remove that label (or set it to false), then rerun up')
+            ops = [{'op': 'test', 'path': '/metadata/uid', 'value': _meta(fresh).get('uid')},
+                   {'op': 'test', 'path': '/metadata/resourceVersion', 'value': _meta(fresh).get('resourceVersion')}]
+            if 'labels' not in _meta(fresh):
+                ops.append({'op': 'add', 'path': '/metadata/labels', 'value': {}})
+            ops += [{'op': 'add', 'path': '/metadata/labels/' + key.replace('~', '~0').replace('/', '~1'), 'value': value}
+                    for key, value in sorted(drift.items())]
+            result = cluster.run(cluster.kubectl + ['patch', 'namespace', name, '--type', 'json', '-p',
+                                                    json.dumps(ops)], capture_output=True, check=False)
+            if result.returncode != 0:
+                # The body holds only label keys and values: stderr carries no secret.
+                error = (result.stderr or '').strip()
+                raise ValueError('Cannot align the Pod Security labels of namespace ' + name + ' (kubectl exit %d): %s; '
+                                 'its labels were not changed. Rerun up' % (
+                                     result.returncode, error.splitlines()[-1] if error else 'no detail'))
+            namespaces[name] = 'present (pod security labels aligned: ' + ', '.join(sorted(drift)) + ')'
     for key, _, item, current in planned['objects']:
         if current is None:
             cluster.create(item)
