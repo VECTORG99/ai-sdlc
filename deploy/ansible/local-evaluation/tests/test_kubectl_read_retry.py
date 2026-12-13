@@ -1,16 +1,19 @@
 """roles/common/files/kubectl-read-retry.sh (#1245): reads retry transient
-connectivity errors; everything else runs once, unchanged."""
+connectivity errors; changes retry only while their request was not sent;
+everything else runs once, unchanged."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 WRAPPER = Path(__file__).resolve().parents[1] / 'roles/common/files/kubectl-read-retry.sh'
 FAKE = '''#!/bin/bash
 n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$COUNT"
 in=$(cat)
-if [ "$n" -le "${FAILS:-0}" ]; then echo "partial-$n"; echo "${ERR:-Unable to connect to the server: dial tcp: lookup api: server misbehaving}" >&2; exit 2; fi
+if [ "$n" -le "${FAILS:-0}" ]; then [ -n "${PARTIAL:-}" ] && echo "partial-$n"; echo "${ERR:-Unable to connect to the server: dial tcp: lookup api: server misbehaving}" >&2; exit 2; fi
 echo "args=$* stdin=$in"; exit ${RC:-0}
 '''
 
@@ -31,7 +34,7 @@ class KubectlReadRetryTests(unittest.TestCase):
 
     def test_a_diff_retries_and_resends_its_manifest(self):
         result, calls = self.run_wrapper(['--kubeconfig', 'k', '--context', 'c', '--request-timeout=30s', 'diff', '-f', '-'],
-                                         'manifest', FAILS='2')
+                                         'manifest', FAILS='2', PARTIAL='1')
         self.assertEqual((result.returncode, calls), (0, 3))
         self.assertIn('stdin=manifest', result.stdout)
         self.assertNotIn('partial-', result.stdout)
@@ -46,7 +49,7 @@ class KubectlReadRetryTests(unittest.TestCase):
                 self.assertIn('stdin=\n', result.stdout + '\n')
 
     def test_a_lasting_transient_error_stops_after_the_backoffs(self):
-        result, calls = self.run_wrapper(['get', 'ns'], FAILS='99')
+        result, calls = self.run_wrapper(['get', 'ns'], FAILS='99', PARTIAL='1')
         self.assertEqual((result.returncode, calls), (2, 4))
         self.assertEqual(result.stdout, 'partial-4\n')
         self.assertTrue(result.stderr.rstrip().endswith('server misbehaving'))
@@ -56,9 +59,9 @@ class KubectlReadRetryTests(unittest.TestCase):
         self.assertEqual((result.returncode, calls), (1, 1))
 
     def test_changes_unknown_flags_and_lasting_errors(self):
-        for args, fails, expected_calls in ((['apply', '-f', '-'], '9', 1), (['--cache-dir', 'x', 'get', 'pods'], '9', 1),
-                                            (['create', 'token', 'sa'], '9', 1), (['port-forward', 'svc/x', ':5000'], '9', 1),
-                                            (['auth', 'reconcile', '-f', '-'], '9', 1)):
+        for args, fails, expected_calls in ((['--cache-dir', 'x', 'get', 'pods'], '9', 1),
+                                            (['port-forward', 'svc/x', ':5000'], '9', 1), (['exec', 'p', '--', 'id'], '9', 1),
+                                            (['rollout', 'status', 'deploy/x'], '9', 1)):
             with self.subTest(args):
                 (self.tmp / 'count').unlink(missing_ok=True)
                 result, calls = self.run_wrapper(args, FAILS=fails)
@@ -66,6 +69,50 @@ class KubectlReadRetryTests(unittest.TestCase):
         (self.tmp / 'count').unlink(missing_ok=True)
         result, calls = self.run_wrapper(['get', 'ns'], FAILS='1', ERR='Error from server (Forbidden): ns')
         self.assertEqual((result.returncode, calls), (2, 1))
+
+
+    def test_a_change_retries_only_while_its_request_was_not_sent(self):
+        for args in (['apply', '--server-side', '-f', '-'], ['create', '-f', '-'], ['auth', 'reconcile', '-f', '-'],
+                     ['create', 'token', 'sa']):
+            with self.subTest(args):
+                (self.tmp / 'count').unlink(missing_ok=True)
+                result, calls = self.run_wrapper(args, 'secret-manifest', FAILS='1')
+                self.assertEqual((result.returncode, calls), (0, 2))
+                self.assertIn('stdin=' + ('secret-manifest' if '-f' in args else ''), result.stdout)
+                self.assertIn('retrying the unsent request', result.stderr)
+        server = 'Error from server (InternalError): failed calling webhook "w": dial tcp 10.0.0.1:443: connect: connection refused'
+        for args, env in ((['apply', '-f', '-'], {'PARTIAL': '1'}), (['apply', '-f', '-'], {'ERR': server}),
+                          (['apply', '-f', '-'], {'ERR': 'Unable to connect to the server: net/http: TLS handshake timeout'}),
+                          (['apply', '-f', '-', '-o', 'json'], {}), (['create', '-f', '-', '-oname'], {})):
+            with self.subTest(args=args, env=env):
+                (self.tmp / 'count').unlink(missing_ok=True)
+                result, calls = self.run_wrapper(args, 'm', FAILS='9', **env)
+                self.assertEqual((result.returncode, calls), (2, 1))
+
+    def test_a_signal_to_the_wrapper_stops_kubectl(self):
+        slow = self.tmp / 'slow-kubectl'
+        marker = self.tmp / 'finished'
+        slow.write_text('#!/bin/bash\nsleep 5\ntouch "%s"\n' % marker)
+        slow.chmod(0o755)
+        process = subprocess.Popen([str(WRAPPER), str(slow), 'apply', '-f', '-'], stdin=subprocess.PIPE, text=True)
+        process.stdin.write('m')
+        process.stdin.close()
+        time.sleep(1)
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=10), 143)
+        time.sleep(5)
+        self.assertFalse(marker.exists())
+
+    def test_a_signal_during_the_backoff_ends_the_wrapper_at_once(self):
+        environment = dict(os.environ, COUNT=str(self.tmp / 'count'), FAILS='9', KUBECTL_READ_RETRY_BACKOFFS='30')
+        process = subprocess.Popen([str(WRAPPER), str(self.fake), 'get', 'ns'], stdin=subprocess.DEVNULL, env=environment,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1)
+        started = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        self.assertEqual(process.wait(timeout=10), 130)
+        self.assertLess(time.monotonic() - started, 5)
+        process.communicate()
 
 
 if __name__ == '__main__':
