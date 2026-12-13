@@ -1225,7 +1225,7 @@ The OpenShift rendering can therefore also exempt administrator Group(s).
   identity (`kubectl auth whoami`). It refuses, naming the remedy, unless
   one of the identity's groups is exempt. When a `--admin-group` Group
   exists and lists the user but the review does not show it yet (the API
-  server's group cache, #1195), `local` retries the review for up to 120
+  server's group cache, #1195), `local` retries the review for up to 600
   seconds, every 5 seconds, until three consecutive reviews show it,
   before it refuses:
 
@@ -1243,12 +1243,19 @@ The OpenShift rendering can therefore also exempt administrator Group(s).
   - **Create.** Right before the installer, up creates the Group with the
     installing user and any `admins.users`. The Group is labelled and
     annotated as up-owned, like up's other objects.
-  - **Wait.** Up then waits up to 120 seconds until three consecutive
+  - **Wait.** Up then waits up to 600 seconds until three consecutive
     `kubectl auth whoami` reviews, with the kubeconfig and context it
     passes to the installer, report the membership. Each kube-apiserver
     caches a token's groups, so one review that shows the Group does not
     prove the next request sees it (#1195). The wait runs on every up,
     whether the Group was created, gained members, or was already there.
+    On a fresh three-node control plane the last instance can need more
+    than two minutes to refresh. If the wait times out after some reviews
+    already showed the Group, the message says so (rerun up). When no
+    review has shown it after 180 seconds, up stops early and points at
+    external OIDC and `admins.group`. A review that fails outright keeps its
+    own message. The installer's own preflight review
+    (`./install.sh local`, kubeconfig identity) waits the same 600 seconds.
   - **Rerun.** Up adds missing members to the Group it owns with a JSON
     patch. The patch carries a `test` of the `resourceVersion` it re-read
     just before, so a concurrent change fails the patch instead of being

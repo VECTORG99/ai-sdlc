@@ -2047,9 +2047,35 @@ class AdminGroupTests(Base):
         fake = FakeCluster(pipelines_ready=True)
         fake.groups_from_objects = False  # external OIDC: Group objects are not consulted
         installer = Installer()
-        with self.assertRaisesRegex(ValueError, r'Timed out after 120 s .*external OIDC.*admins.group'):
+        with self.assertRaisesRegex(ValueError, r'No review showed an administrator group within 180 s .*external OIDC.*admins.group'):
             self.up(fake, installer)
         self.assertEqual([c[0] for c in installer.calls], ['plan'], 'the installer never runs')
+        self.assertLess(fake.now, up.ADMIN_GROUP_SECONDS, 'an unseen Group refuses early (#1246)')
+
+    def test_a_failed_review_keeps_its_own_message(self):
+        fake = FakeCluster(pipelines_ready=True)
+        fake.group_lag = 3
+        calls = []
+        real = up.tekton_ci_install.whoami
+
+        def flaky(run, kubectl):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ValueError('Cannot read the installing identity with kubectl auth whoami (SelfSubjectReview); '
+                                 'nothing was changed')
+            return real(run, kubectl)
+        up.tekton_ci_install.whoami = flaky
+        try:
+            with self.assertRaises(ValueError) as caught:
+                self.up(fake, Installer())
+        finally:
+            up.tekton_ci_install.whoami = real
+        self.assertIn('Cannot read the installing identity', str(caught.exception))
+        self.assertNotIn('external OIDC', str(caught.exception))
+        self.assertNotIn('Some reviews already show', str(caught.exception))
+
+    def test_plan_names_the_group_wait_bound(self):
+        self.assertEqual((up.ADMIN_GROUP_SECONDS, up.ADMIN_GROUP_UNSEEN_SECONDS), (600, 180))
 
     def test_up_requires_consecutive_reviews_for_a_created_group(self):
         # #1195: a fresh install recreated the Group; one review showed it,
@@ -2073,10 +2099,16 @@ class AdminGroupTests(Base):
         fake = FakeCluster(pipelines_ready=True)
         fake.group_visibility = [False] + [True, True, False] * 100
         installer = Installer()
-        with self.assertRaisesRegex(ValueError, r'Timed out after 120 s .*3 consecutive reviews.*last state: [12] of 3'):
+        with self.assertRaisesRegex(ValueError, r'Timed out after 600 s .*3 consecutive reviews.*last state: [12] of 3.*Some reviews already show the Group'):
             self.up(fake, installer)
         self.assertLessEqual(fake.now, up.ADMIN_GROUP_SECONDS)
         self.assertEqual([c[0] for c in installer.calls], ['plan'], 'the installer never runs')
+        # #1246: the last kube-apiserver needed more than 120 s; the wait now covers it.
+        fake = FakeCluster(pipelines_ready=True)
+        fake.group_visibility = [False] + [True, True, False] * 5 + [True] * 3
+        _, installer, report = self.up(fake, Installer())
+        self.assertEqual(report['adminGroup']['administratorGroups'], ['ai-sdlc-admins'])
+        self.assertEqual(installer.calls[-1][0], 'local')
 
     def test_up_reviews_with_the_kubeconfig_and_context_it_passes_to_the_installer(self):
         # installerIdentity kubeconfig: the installer runs as the reviewed

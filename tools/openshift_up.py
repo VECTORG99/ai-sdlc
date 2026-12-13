@@ -164,9 +164,14 @@ DEFAULT_TIMEOUTS = {'operatorSeconds': 900, 'kataSeconds': 3600, 'deleteSeconds'
 # OAuth token review (user and groups): one whoami that shows the Group can
 # come from a refreshed instance while the installer's next request reaches
 # a stale one (#1195), so up waits for ADMIN_GROUP_CONFIRMATIONS consecutive
-# reviews that show it, POLL_SECONDS apart.
+# reviews that show it, POLL_SECONDS apart. On a fresh 3-node control plane
+# the last instance took more than 120 s to see a new Group (q8npx beta,
+# #1246), so the wait allows 600 s; it ends as soon as the reviews agree.
 GROUP = 'groups.user.openshift.io'
-ADMIN_GROUP_SECONDS = 120
+ADMIN_GROUP_SECONDS = 600
+# No review has shown the Group after this long: Group objects are not
+# consulted (external OIDC), which never converges, so up refuses early.
+ADMIN_GROUP_UNSEEN_SECONDS = 180
 ADMIN_GROUP_CONFIRMATIONS = 3
 MAX_ADMIN_USERS = 32
 # An OpenShift user name a Group may list: no ':' or '/' (kube:admin and
@@ -1825,27 +1830,46 @@ def ensure_admin_group(cluster, config, cluster_uid, planned):
     # Runs for every action (created, members-added, present, adopted): the
     # installer is passed the same kubeconfig file and context (it reads a
     # private copy of that file), so these reviews see its identity.
-    streak = []
+    streak, seen, started = [], [], cluster.clock()
+    unseen_bound = min(ADMIN_GROUP_UNSEEN_SECONDS, ADMIN_GROUP_SECONDS)
+
+    class Unseen(Exception):
+        pass
 
     def covered():
         _, groups = tekton_ci_install.whoami(cluster.read_runner, cluster.kubectl)
         found = sorted(set(groups) & administrators)
+        if found:
+            seen.append(True)
         if not found:
             streak.clear()
+            if not seen and cluster.clock() - started >= unseen_bound:
+                raise Unseen('groups ' + ', '.join(groups))
             return False, 'groups ' + ', '.join(groups)
         streak.append(found)
         if len(streak) < ADMIN_GROUP_CONFIRMATIONS:
             return False, '%d of %d consecutive reviews show %s' % (len(streak), ADMIN_GROUP_CONFIRMATIONS, ', '.join(found))
         return True, found
 
+    oidc = ('. The cluster may authenticate this identity without OpenShift Group objects (external OIDC): select a '
+            'group of its token with admins.group (adoptExisting does not apply to token groups). Group ' + group
+            + ' stays in place and up is idempotent')
+    what = 'the installing identity to carry an administrator group in %d consecutive reviews' % ADMIN_GROUP_CONFIRMATIONS
     try:
-        report['administratorGroups'] = cluster.wait(
-            'the installing identity to carry an administrator group in %d consecutive reviews' % ADMIN_GROUP_CONFIRMATIONS,
-            ADMIN_GROUP_SECONDS, covered)
+        report['administratorGroups'] = cluster.wait(what, ADMIN_GROUP_SECONDS, covered)
+    except Unseen as unseen:
+        raise ValueError('No review showed an administrator group within %d s waiting for %s (last state: %s)%s'
+                         % (unseen_bound, what, unseen, oidc)) from None
     except ValueError as error:
-        raise ValueError(str(error) + '. The cluster may authenticate this identity without OpenShift Group objects '
-                         '(external OIDC): select a group of its token with admins.group (adoptExisting does not apply '
-                         'to token groups). Group ' + group + ' stays in place and up is idempotent') from None
+        if not str(error).startswith('Timed out after'):
+            raise  # a failed review, not the wait: its own message stands
+        if seen:
+            # Some kube-apiserver already reports the Group: Group objects
+            # work, one instance's token cache is still stale.
+            raise ValueError(str(error) + '. Some reviews already show the Group, so the cluster resolves Group '
+                             'objects but not every kube-apiserver has refreshed its token cache yet; rerun up (Group '
+                             + group + ' stays in place and up is idempotent)') from None
+        raise ValueError(str(error) + oidc) from None
     return report
 
 
