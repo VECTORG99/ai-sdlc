@@ -81,6 +81,7 @@ import console_route_options
 import delivery_registry
 import dependency_cache_warm_install as dependency_cache_warm
 import dependency_proxy_install
+import functools
 import install
 import install_console
 import openshift_bridge_egress as bridge_egress
@@ -134,13 +135,7 @@ REQUEST_TIMEOUT = '30s'
 # resolver or network blip, or an API server briefly unavailable. Reads have
 # no side effects, so retrying them is safe; any other error raises at once,
 # so a failed read is never taken for an absence (#1243).
-TRANSIENT_READ_ERRORS = ('server misbehaving', 'no such host', 'temporary failure in name resolution',
-                         'connection refused', 'connection reset', 'i/o timeout', 'tls handshake timeout',
-                         'the server is currently unable to handle the request', 'etcdserver: request timed out',
-                         'http2: client connection lost', 'context deadline exceeded', 'unexpected eof',
-                         'net/http: request canceled', 'no route to host', 'network is unreachable',
-                         'unable to connect to the server: eof', 'etcdserver: leader changed', 'too many requests',
-                         'service unavailable', 'the server was unable to return a response in the time allotted')
+TRANSIENT_READ_ERRORS = install.TRANSIENT_READ_ERRORS
 READ_ATTEMPTS = 6
 READ_BACKOFF_SECONDS = (2, 5, 10, 20, 30)
 # The retries of one read stop once this much time has passed since its first
@@ -1631,6 +1626,11 @@ class Cluster:
     """kubectl and helm bound to the configuration's kubeconfig and context."""
 
     def __init__(self, config, binaries, runner=install.run, sleep=time.sleep, clock=time.monotonic):
+        if runner is install.run:
+            # Reads retry in Cluster.read, bounded by the enclosing wait's
+            # deadline; other reads made in a wait (auth can-i) treat a
+            # failure as not yet. install.run's own read retry stays off.
+            runner = functools.partial(install.run, retry_reads=False)
         self.config, self.run, self.sleep, self.clock, self.binaries = config, runner, sleep, clock, binaries
         # Deadlines of the waits in progress: a read inside a wait never
         # retries past the wait's deadline.
