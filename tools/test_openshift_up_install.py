@@ -3014,7 +3014,17 @@ class InstallerIdentityTests(Base):
         checks = [c[9:] for c in fake.calls if c[7:9] == ['auth', 'can-i'] and c[2] == session]
         expected = [check for check, _ in up.access_checks(config, report['installerIdentity'])]
         self.assertEqual(checks, expected * up.ADMIN_GROUP_CONFIRMATIONS)
-        self.assertIn(['create', 'pods/portforward', '-n', 'openshift-image-registry'], expected)
+        # #1248: TYPE/NAME is how kubectl auth can-i reads 'pods/portforward';
+        # the subresource goes as --subresource.
+        self.assertIn(['create', 'pods', '--subresource', 'portforward', '-n', 'openshift-image-registry'], expected)
+        for key, namespace, _, rules in up.installer_identity.EXTERNAL_ROLES:
+            resource, _, sub = rules[-1][1][0].partition('/')
+            mine = [c for c in expected if c[-1] == namespace and c[1].split('/')[0] == resource]
+            if sub:
+                self.assertTrue(mine, key)
+                self.assertNotIn(resource + '/' + sub, [arg for c in expected for arg in c], key)
+                for check in mine:
+                    self.assertIn(['--subresource', sub], [check[i:i + 2] for i in range(len(check))], key)
         self.assertIn(['create', 'configmaps', '-n', 'ai-sdlc-production'], expected)
         self.assertIn(['create', 'secrets', '-n', 'ai-sdlc-ci'], expected)
         prepared = sorted(i['metadata']['name'] for i in up.prepared_namespace_objects(config))
