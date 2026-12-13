@@ -99,6 +99,25 @@ _VALUE_FLAGS = {'--kubeconfig', '--context', '--kube-context', '--request-timeou
                 '--cluster', '--user', '-s', '--server', '--kube-apiserver', '--kube-token', '--kube-as-user'}
 
 
+_CONTAINER_TOOLS = re.compile(r'(podman|docker|nerdctl|ctr)(-[0-9][0-9.]*)?')
+
+
+def private_output(args):
+    """Whether a command's process may print private material on stderr: a
+    container it runs or execs into, kubectl exec, a token, a Secret."""
+    if not args:
+        return False
+    tool = os.path.basename(str(args[0]))
+    words = [str(a) for a in args[1:] if not str(a).startswith('-')]
+    if _CONTAINER_TOOLS.fullmatch(tool):
+        # Diagnostic reads print no container output.
+        return not (words and words[0] in ('inspect', 'info', 'stats', 'images', 'ps', 'version'))
+    if re.fullmatch(r'kubectl(-[0-9][0-9.]*)?|oc', tool):
+        return bool({'exec', 'run', 'attach', 'debug', 'token', 'secret', 'secrets'} & set(words)) or any(
+            w.startswith(('secret/', 'secrets/')) for w in words)
+    return False
+
+
 def read_command(args):
     """Whether args is a kubectl or helm command that only reads. Waits
     (kubectl wait, rollout status) are not: they have their own timeout."""
@@ -134,6 +153,12 @@ def run(args, sleep=time.sleep, clock=time.monotonic, **kwargs):
     for callers that retry themselves)."""
     check = kwargs.pop('check', True)
     retry = kwargs.pop('retry_reads', True)
+    # stderr may be shown on failure only when no input was sent (a manifest
+    # can echo field values, Secret data included, in validation errors) or
+    # the caller vouches for its input (stderr_safe: reviewed, Secret-free).
+    # Commands whose processes may print private material (containers run,
+    # kubectl exec, tokens, Secrets) are structural-only by default too.
+    stderr_safe = kwargs.pop('stderr_safe', kwargs.get('input') is None and not private_output(args))
     args = [str(a) for a in args]
     captured = kwargs.get('capture_output') or kwargs.get('stderr') == subprocess.PIPE
     retry = retry and captured and read_command(args)
@@ -148,8 +173,52 @@ def run(args, sleep=time.sleep, clock=time.monotonic, **kwargs):
               flush=True)
         sleep(backoff)
     if check and result.returncode != 0:
-        raise subprocess.CalledProcessError(result.returncode, args, result.stdout, result.stderr)
+        error = subprocess.CalledProcessError(result.returncode, args, result.stdout, result.stderr)
+        stderr = result.stderr if isinstance(result.stderr, str) else ''
+        error.safe_stderr = stderr if stderr_safe else _structural_stderr(stderr)
+        raise error
     return result
+
+
+# For a command fed input, only lines that name fields and reasons, never
+# values: a server-side apply conflict (its summary, the conflicting field
+# paths and their managers) and the status reason of a server error.
+_PATH = r'\.[A-Za-z0-9_./~\-]{1,300}'
+_MANAGER = r'conflicts? with "[^"]{1,200}"( using [\w/.-]+)?:'
+# One conflict is one line ("...: conflict with "m": .path"); several are a
+# summary, a header per manager and one "- .path" line per field.
+_CONFLICT = re.compile(r'(error: )?Apply failed with \d+ conflicts?: ' + _MANAGER + '( ' + _PATH + ')?')
+_MANAGER_LINE = re.compile(_MANAGER)
+_FIELD = re.compile(r'- ' + _PATH)
+_SERVER = re.compile(r'Error from server \((Forbidden|NotFound|AlreadyExists|Conflict|Invalid|BadRequest)\)')
+
+
+def _structural_stderr(stderr):
+    kept = []
+    for line in (stderr or '').splitlines():
+        line = line.strip()
+        if _CONFLICT.fullmatch(line) or _MANAGER_LINE.fullmatch(line) or _FIELD.fullmatch(line):
+            kept.append(line)
+        elif _SERVER.match(line):
+            kept.append(_SERVER.match(line).group(0) + ' (detail withheld)')
+    return '\n'.join(kept) or None
+
+
+FAILURE_DETAIL_LINES = 10
+FAILURE_DETAIL_BYTES = 2048
+
+
+def failure_message(error):
+    """str(error), plus the last lines of a failed command's stderr when
+    run marked it safe to show (never stdout, never the input)."""
+    text = str(error)
+    detail = getattr(error, 'safe_stderr', None)
+    if isinstance(detail, str) and detail.strip():
+        lines = [line for line in detail.strip().splitlines() if line.strip()][-FAILURE_DETAIL_LINES:]
+        while lines and len('\n'.join(lines)) > FAILURE_DETAIL_BYTES:
+            lines = lines[1:] if len(lines) > 1 else [lines[0][-FAILURE_DETAIL_BYTES:]]
+        text += '\n' + '\n'.join(lines)
+    return text
 
 
 def digest(data):
@@ -2232,5 +2301,5 @@ if __name__ == '__main__':
         sys.exit(main())
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         # Do not serialize process input (which can contain a Secret).
-        print('Installation failed: ' + str(error), file=sys.stderr)
+        print('Installation failed: ' + failure_message(error), file=sys.stderr)
         sys.exit(1)
