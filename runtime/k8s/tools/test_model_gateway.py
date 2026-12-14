@@ -971,6 +971,13 @@ class TransientRetryTests(unittest.TestCase):
                     status, answer = response.status, json.loads(response.read())
             except urllib.error.HTTPError as error:
                 status, answer = error.code, json.loads(error.read())
+            # The handler releases the one model slot only after it has
+            # written the response (and, before that, the event). Wait for
+            # that release while stdout is still redirected: otherwise the
+            # next post() on a loaded runner can find the slot held and get
+            # 429 with no event (issue #1152).
+            self.assertTrue(self.server.model_slot.acquire(timeout=5), "model slot never released")
+            self.server.model_slot.release()
         events = [json.loads(line) for line in out.getvalue().splitlines() if '"model-call"' in line]
         self.assertEqual(len(events), 1, "one event per call, retried or not")
         return status, answer, events[0]
