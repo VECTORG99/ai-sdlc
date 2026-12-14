@@ -26,7 +26,8 @@ class KubectlReadRetryTests(unittest.TestCase):
         self.fake.chmod(0o755)
 
     def run_wrapper(self, args, stdin='', **env):
-        environment = dict(os.environ, COUNT=str(self.tmp / 'count'), KUBECTL_READ_RETRY_BACKOFFS='0 0 0', **env)
+        environment = dict(os.environ, COUNT=str(self.tmp / 'count'), KUBECTL_READ_RETRY_BACKOFFS='0 0 0')
+        environment.update(env)
         result = subprocess.run([str(WRAPPER), str(self.fake)] + args, input=stdin, capture_output=True, text=True,
                                 env=environment, timeout=120)
         calls = int((self.tmp / 'count').read_text()) if (self.tmp / 'count').exists() else 0
@@ -48,6 +49,26 @@ class KubectlReadRetryTests(unittest.TestCase):
                 self.assertEqual((result.returncode, calls), (0, 2))
                 self.assertIn('stdin=\n', result.stdout + '\n')
 
+    def test_read_only_waits_retry_a_lookup_failure(self):
+        # The production bootstrap's rollout status failed once on a DNS
+        # lookup and stopped the whole run (#1271).
+        for args in (['--request-timeout=30s', 'rollout', 'status', 'deployment/heroes-db', '-n', 'p', '--timeout', '300s'],
+                     ['rollout', 'history', 'deploy/x'], ['wait', '--for=condition=Ready', 'pod/x', '--timeout=60s'],
+                     ['describe', 'pod', 'x']):
+            with self.subTest(args):
+                (self.tmp / 'count').unlink(missing_ok=True)
+                result, calls = self.run_wrapper(args, FAILS='1')
+                self.assertEqual((result.returncode, calls), (0, 2))
+                self.assertIn('retrying the read', result.stderr)
+
+    def test_a_retry_past_the_budget_is_not_started(self):
+        # The same condition that keeps a failure after a long wait from being
+        # retried: elapsed time plus the next backoff above 90 s.
+        result, calls = self.run_wrapper(['rollout', 'status', 'deploy/x', '--timeout', '300s'], FAILS='1',
+                                         KUBECTL_READ_RETRY_BACKOFFS='91')
+        self.assertEqual((result.returncode, calls), (2, 1))
+        self.assertNotIn('retrying', result.stderr)
+
     def test_a_lasting_transient_error_stops_after_the_backoffs(self):
         result, calls = self.run_wrapper(['get', 'ns'], FAILS='99', PARTIAL='1')
         self.assertEqual((result.returncode, calls), (2, 4))
@@ -61,7 +82,7 @@ class KubectlReadRetryTests(unittest.TestCase):
     def test_changes_unknown_flags_and_lasting_errors(self):
         for args, fails, expected_calls in ((['--cache-dir', 'x', 'get', 'pods'], '9', 1),
                                             (['port-forward', 'svc/x', ':5000'], '9', 1), (['exec', 'p', '--', 'id'], '9', 1),
-                                            (['rollout', 'status', 'deploy/x'], '9', 1)):
+                                            (['rollout', 'restart', 'deploy/x'], '9', 1), (['logs', '-f', 'p'], '9', 1)):
             with self.subTest(args):
                 (self.tmp / 'count').unlink(missing_ok=True)
                 result, calls = self.run_wrapper(args, FAILS=fails)
