@@ -715,3 +715,20 @@ html {
     animation: none;
   }
 }
+
+/* Masthead window chip: compact event-window range. The full description
+ * (events count, span, read time, truncation) lives in its tooltip. Hidden on
+ * narrow viewports where the masthead runs out of room. */
+.appshell-window {
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
+
+@media (max-width: 75rem) {
+  .appshell-window-item {
+    display: none;
+  }
+}

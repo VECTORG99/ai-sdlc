@@ -19,9 +19,11 @@ import {
 import { MoonIcon, SunIcon } from '@patternfly/react-icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import { fetchSnapshotStatus } from '../api/client';
+import { shortStamp } from '../format';
 import { usePolledResource } from '../api/usePolledResource';
 import type { Language, Translate } from '../i18n';
-import type { ConsoleStatus } from '../types';
+import type { ConsoleStatus, FactoryWindow } from '../types';
+import { windowText } from '../utils/factory';
 import { CONSOLE_VIEWS, type ConsoleView } from '../utils/navigation';
 import { focusMainContent } from '../utils/skipToContent';
 
@@ -32,6 +34,7 @@ export type Theme = 'light' | 'dark';
 interface AppShellProps {
   t: Translate;
   lang: Language;
+  windowInfo?: FactoryWindow;
   theme: Theme;
   view: ConsoleView;
   onLanguageChange(lang: Language): void;
@@ -80,7 +83,7 @@ export function sourceLabel(t: Translate, status: ConsoleStatus | null, failed: 
   return { color: 'green' as const, text: t('src.live', { source }) + notice };
 }
 
-export function AppShell({ t, lang, theme, view, onLanguageChange, onThemeChange, onViewChange, children }: AppShellProps) {
+export function AppShell({ t, lang, windowInfo, theme, view, onLanguageChange, onThemeChange, onViewChange, children }: AppShellProps) {
   const { status, failed } = useConsoleStatus();
   const online = useOnline();
   const source = sourceLabel(t, status, failed, online);
@@ -94,7 +97,16 @@ export function AppShell({ t, lang, theme, view, onLanguageChange, onThemeChange
       <MastheadContent>
         <Toolbar id="console-toolbar" isFullHeight>
           <ToolbarContent>
-            <ToolbarItem align={{ default: 'alignEnd' }}>
+            {windowInfo?.from && (
+              <ToolbarItem align={{ default: 'alignEnd' }} className="appshell-window-item">
+                <Tooltip content={windowText(windowInfo, t)}>
+                  <span className="appshell-window" data-testid="window-chip">
+                    {shortStamp(windowInfo.from, lang)}{' → '}{shortStamp(windowInfo.to || windowInfo.now, lang)}
+                  </span>
+                </Tooltip>
+              </ToolbarItem>
+            )}
+            <ToolbarItem align={{ default: windowInfo?.from ? undefined : 'alignEnd' }}>
               <Label
                 color={source.color}
                 isCompact

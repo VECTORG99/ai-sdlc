@@ -89,6 +89,7 @@ export default function App() {
     <AppShell
       t={t}
       lang={lang}
+      windowInfo={doc?.window}
       theme={theme}
       view={view}
       onLanguageChange={setLang}

@@ -218,6 +218,28 @@
   margin-block: 0 var(--pf-t--global--spacer--xs);
 }
 
+/* Work stats: one chip-like group per class of work — colored identity glyph,
+ * a bold count and a muted duration — instead of a flat run-on sentence. */
+.tlc-work-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--lg);
+  margin-block: 0 var(--pf-t--global--spacer--xs);
+}
+
+.tlc-work-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--pf-t--global--spacer--xs);
+  white-space: nowrap;
+}
+
+.tlc-work-stat-time {
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+}
+
 .tlc-work-key {
   margin: 0;
   color: var(--pf-t--global--text--color--subtle);

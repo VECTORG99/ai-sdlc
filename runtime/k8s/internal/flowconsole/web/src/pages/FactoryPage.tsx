@@ -22,7 +22,6 @@ import { dur, pct } from '../format';
 import type { Translate } from '../i18n';
 import type { FactoryDocument } from '../types';
 import { doraTiles, hasDoraData, type MetricTile } from '../utils/factory';
-import { windowText } from './OverviewPage';
 
 interface FactoryPageProps {
   doc: FactoryDocument;
@@ -121,7 +120,6 @@ export function FactoryPage({ doc, failed, t }: FactoryPageProps) {
     <PageSection>
       <div className="aisf-page-head">
         <Title headingLevel="h1">{t('fx.title')}</Title>
-        <p className="aisf-muted">{windowText(doc, t)}</p>
       </div>
       {failed && <Alert variant="warning" title={t('fx.error')} isInline className="aisf-alert" />}
 

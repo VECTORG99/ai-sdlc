@@ -1,5 +1,5 @@
-import type { FactoryBlockedModule, FactoryDORA, FactoryFlow, FactoryMilestone, FactoryModule } from '../types';
-import { dur, pct, secs } from '../format';
+import type { FactoryBlockedModule, FactoryDORA, FactoryFlow, FactoryMilestone, FactoryModule, FactoryWindow } from '../types';
+import { dur, pct, secs, stamp } from '../format';
 import type { Translate } from '../i18n';
 
 export const STATIONS = ['intake', 'admission', 'generation', 'verification', 'review', 'publication', 'external-review', 'repair', 'merge'];
@@ -209,4 +209,14 @@ export function flowOutcome(flow: FactoryFlow, t: Translate): { color: 'green' |
   if (flow.outcome === 'delivered') return { color: 'green', text: t('fx.out.delivered') };
   if (flow.outcome === 'failed') return { color: 'red', text: t('fx.out.failed') };
   return { color: flow.state === 'blocked' ? 'orange' : 'blue', text: t('fx.out.inprogress') };
+}
+
+// windowText is the full, human description of the event window — the masthead
+// chip shows only the compact range and keeps this as its tooltip.
+export function windowText(w: FactoryWindow, t: Translate): string {
+  let text = w.from ? t('fx.window', { from: stamp(w.from), to: stamp(w.to || w.now), n: w.events }) : t('fx.window.empty');
+  if (w.span) text += t('fx.window.span', { span: w.span });
+  text += t('fx.window.read', { t: stamp(w.now) });
+  if (w.truncated) text += t('fx.window.truncated');
+  return text;
 }

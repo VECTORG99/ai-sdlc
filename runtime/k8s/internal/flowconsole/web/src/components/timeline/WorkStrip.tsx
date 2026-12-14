@@ -62,7 +62,31 @@ export function WorkStrip(props: {
             );
           })}
         </div>
-        <p className="tlc-work-sentence">{empty ? t('work.none') : sentence}</p>
+        {empty ? (
+          <p className="tlc-work-sentence">{t('work.none')}</p>
+        ) : (
+          <div className="tlc-work-stats">
+            {w.modelCalls > 0 && (
+              <span className="tlc-work-stat">
+                <span className="tlc-work-glyph-generative" aria-hidden="true">✦</span>
+                <strong>{t(w.modelCalls === 1 ? 'work.stat.calls.one' : 'work.stat.calls', { n: w.modelCalls })}</strong>
+                <span className="tlc-work-stat-time">{dur(w.generativeMs)}</span>
+              </span>
+            )}
+            {w.automatedSteps > 0 && (
+              <span className="tlc-work-stat">
+                <span className="tlc-work-glyph-automated" aria-hidden="true">⚙</span>
+                <strong>{t(w.automatedSteps === 1 ? 'work.stat.steps.one' : 'work.stat.steps', { n: w.automatedSteps })}</strong>
+                <span className="tlc-work-stat-time">{dur(w.automatedMs)}</span>
+              </span>
+            )}
+            {w.toolRuns > 0 && (
+              <span className="tlc-work-stat">
+                <strong>{t(w.toolRuns === 1 ? 'work.stat.tools.one' : 'work.stat.tools', { n: w.toolRuns })}</strong>
+              </span>
+            )}
+          </div>
+        )}
         <p className="tlc-work-key">
           {WORK_CLASSES.map((workClass) => (
             <span key={workClass}>
