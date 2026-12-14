@@ -310,3 +310,26 @@
 .aisf-outcomes {
   margin-block-start: var(--pf-t--global--spacer--sm);
 }
+
+/* Masthead live-status badge: a small pulsing dot while the stream of events
+   is healthy; the pulse stops (and the badge turns red) when connectivity is
+   lost. */
+.appshell-status .appshell-pulse {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+  animation: appshell-pulse-beat 2s ease-in-out infinite;
+}
+
+@keyframes appshell-pulse-beat {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .appshell-status .appshell-pulse {
+    animation: none;
+  }
+}

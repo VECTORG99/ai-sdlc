@@ -213,6 +213,8 @@
   margin: 0;
   color: var(--pf-t--global--text--color--subtle);
   font-size: var(--pf-t--global--font--size--sm);
+  display: flex;
+  flex-direction: column;
 }
 
 .tlc-work-glyph-generative {
