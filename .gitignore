@@ -29,3 +29,4 @@ __pycache__/
 *.project-manifest.openshift.json
 
 /runtime/k8s/internal/flowconsole/ui/pf/
+.playwright-mcp/

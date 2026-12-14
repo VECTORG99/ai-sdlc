@@ -119,7 +119,7 @@ const deliveredLane = () =>
 // ---------- FilterBar ----------
 
 describe('FilterBar', () => {
-  const value: TimelineFilter = { status: 'all', work: 'all', component: '', issueText: '', sort: 'recent', range: 24, follow: true };
+  const value: TimelineFilter = { status: 'all', work: 'all', component: '', issueText: '', sort: 'recent', range: 24, follow: true, current: '' };
 
   it('renders every segment label and the work glyphs', () => {
     const html = renderToStaticMarkup(<FilterBar value={value} onChange={() => {}} t={en} />);
@@ -249,7 +249,7 @@ describe('LaneDetailPanel', () => {
   const lane = deliveredLane();
 
   it('renders the issue link, meta facts and the stage breakdown', () => {
-    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} />);
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
     expect(html).toContain('https://github.com/org/one/issues/1');
     expect(html).toContain('Issue #1');
     expect(html).toContain('Repository');
@@ -261,7 +261,7 @@ describe('LaneDetailPanel', () => {
   });
 
   it('collapses consecutive model calls and formats attributes', () => {
-    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} />);
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
     expect(html).toContain('generate · 2 model calls — progressed');
     expect(html).toContain('size 2.0 KiB');
     expect(html).toContain('waited 1.5 s');
@@ -279,7 +279,7 @@ describe('LaneDetailPanel', () => {
 
   it('emits onClose from the close button', () => {
     let closed = 0;
-    renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => closed++} t={en} />);
+    renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => closed++} t={en} theme="dark" />);
     findProps('Button', { 'data-control': 'detail-close' })!.onClick({} as any);
     expect(closed).toBe(1);
   });
@@ -288,7 +288,7 @@ describe('LaneDetailPanel', () => {
     const [lane] = buildLanes(snapshot([
       ev({ stage: 'execution', step: 'claim', kind: 'started', time: at(10), attempt: 1, repository: undefined, issue: undefined, workItem: 'wi-9' })
     ]), NOW);
-    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} />);
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
     expect(html).toContain('Work item');
     expect(html).not.toContain('github.com');
   });
@@ -306,7 +306,7 @@ describe('LiveFeedPanel', () => {
   ]);
 
   it('renders the feed chrome and rows newest first', () => {
-    const html = renderToStaticMarkup(<LiveFeedPanel elements={elements} t={en} onClose={() => {}} />);
+    const html = renderToStaticMarkup(<LiveFeedPanel elements={elements} t={en} theme="dark" onClose={() => {}} />);
     for (const text of ['Live events', 'issue, stage, diagnostic', 'every model call', 'All kinds', 'Problems only', 'Stage starts and ends']) {
       expect(html).toContain(text);
     }

@@ -48,7 +48,8 @@ function initialFilter(): TimelineFilter {
     issueText: params.get('issue') ?? '',
     sort: sort === 'problems' ? 'problems' : 'recent',
     range: parseRange(params.get('range')),
-    follow: params.get('follow') !== '0'
+    follow: params.get('follow') !== '0',
+    current: params.get('now') ?? ''
   };
 }
 
@@ -62,6 +63,7 @@ function shareURL(filter: TimelineFilter, openKey: string | null): string {
   if (filter.issueText) params.set('issue', filter.issueText); else params.delete('issue');
   if (filter.sort !== 'recent') params.set('sort', filter.sort); else params.delete('sort');
   if (!filter.follow) params.set('follow', '0'); else params.delete('follow');
+  if (filter.current) params.set('now', filter.current); else params.delete('now');
   if (openKey) params.set('open', openKey); else params.delete('open');
   return `${window.location.pathname}?${params.toString()}#timeline`;
 }
@@ -75,11 +77,16 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
   const [focusIndex, setFocusIndex] = useState(-1);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  // nowMs always ticks so open bars, "ago" texts and the now-line keep
+  // advancing; follow only controls whether the window edge tracks now.
+  // When follow is off the window stays anchored where it was frozen.
+  const [anchorMs, setAnchorMs] = useState<number | null>(() =>
+    new URLSearchParams(window.location.search).get('follow') === '0' ? Date.now() : null
+  );
   useEffect(() => {
-    if (!filter.follow) return undefined;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [filter.follow]);
+  }, []);
 
   useEffect(() => {
     window.history.replaceState(null, '', shareURL(filter, openKey));
@@ -90,10 +97,11 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
     status: filter.status,
     work: filter.work,
     component: filter.component,
-    issueText: filter.issueText
+    issueText: filter.issueText,
+    current: filter.current
   }), filter.sort), [lanes, filter]);
   const extent = useMemo(() => extentOf(lanes, nowMs), [lanes, nowMs]);
-  const win = useMemo(() => rangeWindow(nowMs, filter.range, extent), [nowMs, filter.range, extent]);
+  const win = useMemo(() => rangeWindow(anchorMs ?? nowMs, filter.range, extent), [nowMs, anchorMs, filter.range, extent]);
   const bands = useMemo(() => funnelOf(lanes), [lanes]);
   const problemLanes = useMemo(
     () => lanes.filter((lane) => lane.classification === 'blocked' || lane.classification === 'failed' || lane.markers.length > 0)
@@ -105,12 +113,50 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
     [lanes, openKey]
   );
 
+  // Escape closes the detail panel first, then the feed (legacy keydown).
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (openKey) setOpenKey(null);
+      else if (feedOpen) setFeedOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openKey, feedOpen]);
+
+  // prefers-reduced-motion drives the chart's reduced mode; there is no
+  // manual toggle in this port yet.
+  const [reducedMotion, setReducedMotion] = useState(
+    () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setReducedMotion(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+
+  // Opening a lane from the feed replaces it: the detail panel renders where
+  // the feed was, so keeping both would push the detail below the viewport.
+  const openLaneFromFeed = useCallback((key: string) => {
+    setFeedOpen(false);
+    setOpenKey(key);
+  }, []);
+
   const selectLane = useCallback((key: string) => setOpenKey((current) => (current === key ? null : key)), []);
+
+  const changeFilter = useCallback((next: TimelineFilter) => {
+    // Follow on resumes window tracking; turning it off — or changing the
+    // range while frozen — re-anchors the window at the current time.
+    if (next.follow) setAnchorMs(null);
+    else if (!filter.follow || filter.range !== next.range || anchorMs === null) setAnchorMs(Date.now());
+    setFilter(next);
+  }, [filter.follow, filter.range, anchorMs]);
 
   if (!ready && elements.length === 0) {
     return (
       <PageSection>
-        <Spinner aria-label={t('fx.loading')} /> {status?.problem ?? ''}
+        <Spinner aria-label={t('timeline.loading')} /> {status?.problem ?? ''}
       </PageSection>
     );
   }
@@ -118,10 +164,16 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
   return (
     <PageSection>
       {work ? <WorkStrip work={work} t={t} /> : null}
-      <FilterBar value={filter} onChange={setFilter} t={t} />
+      <FilterBar value={filter} onChange={changeFilter} t={t} />
       <div className="tlc-worknow-row">
-        <FunnelNav bands={bands} t={t} />
-        <RangeFollowControls value={filter} onChange={setFilter} t={t} />
+        <FunnelNav
+          bands={bands}
+          t={t}
+          theme={theme}
+          activeKey={filter.current || undefined}
+          onBandClick={(band) => changeFilter({ ...filter, current: filter.current === band.key ? '' : band.key })}
+        />
+        <RangeFollowControls value={filter} onChange={changeFilter} t={t} />
       </div>
       {problemLanes.length > 0 ? (
         <ProblemsPanel lanes={problemLanes} onOpenLane={selectLane} t={t} />
@@ -139,6 +191,7 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
           t={t}
           workFilter={filter.work}
           selectedLaneKey={openKey}
+          reducedMotion={reducedMotion}
           focusedLaneIndex={focusIndex}
           onSelectLane={selectLane}
           onFocusLane={setFocusIndex}
@@ -149,10 +202,10 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
         {t('feed.toggle')}
       </Button>
       {feedOpen ? (
-        <LiveFeedPanel elements={elements} t={t} onClose={() => setFeedOpen(false)} onOpenLane={selectLane} />
+        <LiveFeedPanel elements={elements} t={t} theme={theme} workFilter={filter.work} onClose={() => setFeedOpen(false)} onOpenLane={openLaneFromFeed} />
       ) : null}
       {openLane ? (
-        <LaneDetailPanel lane={openLane} nowMs={nowMs} onClose={() => setOpenKey(null)} t={t} />
+        <LaneDetailPanel lane={openLane} nowMs={nowMs} onClose={() => setOpenKey(null)} t={t} theme={theme} />
       ) : null}
     </PageSection>
   );

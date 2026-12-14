@@ -9,16 +9,18 @@ import {
   PanelMainBody,
   TextInput
 } from '@patternfly/react-core';
-import { useEffect, useRef, useState, type JSX } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { dur, pad } from '../../format';
 import type { Translate } from '../../i18n';
 import type { FlowEvent, SnapshotElement } from '../../types';
 import {
-  STAGE_COLOR,
+  stageColors,
   laneKeyOf,
   quietEvent,
+  workMatches,
   workOf,
-  type TimedFlowEvent
+  type TimedFlowEvent,
+  type WorkClass
 } from '../../utils/timeline';
 
 const PROBLEM_KINDS = new Set(['failed', 'stopped-safely', 'degraded', 'quarantined', 'blocked', 'retried']);
@@ -47,10 +49,12 @@ function median(values: number[]): number | null {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
 
-// Port of the legacy feedMatches: kind filter ('' | 'problems' | 'lifecycle')
+// Port of the legacy feedMatches: the global work filter first (legacy
+// required workMatches), then the kind filter ('' | 'problems' | 'lifecycle'),
 // then the substring query over issue, repository, component, stage and
-// diagnostic. There is no work-class filter here: the feed shows every class.
-function feedMatches(e: TimedFlowEvent, q: string, kind: string, t: Translate): boolean {
+// diagnostic.
+function feedMatches(e: TimedFlowEvent, q: string, kind: string, t: Translate, work: WorkClass | 'all' = 'all'): boolean {
+  if (work !== 'all' && !workMatches(work, e)) return false;
   if (kind === 'problems' && (quietEvent(e) || (!PROBLEM_KINDS.has(e.kind) && e.diagnostic !== 'stale-wait'))) return false;
   if (kind === 'lifecycle' && e.kind === 'progressed') return false;
   if (!q) return true;
@@ -76,6 +80,8 @@ export interface FeedRowOptions {
   kind?: string;
   /** "every event": flat rows; false folds progress into per-stage groups. */
   every?: boolean;
+  /** The console-wide work filter also constrains the feed (legacy behavior). */
+  work?: WorkClass | 'all';
 }
 
 /** The feed rows of the legacy console (renderFeed / renderFeedGrouped):
@@ -89,7 +95,7 @@ export function feedRows(elements: SnapshotElement[], opts: FeedRowOptions, t: T
   for (const el of elements) {
     if (!el || !el.event || typeof el.event.time !== 'string') continue;
     const e: TimedFlowEvent = { ...el.event, t: Date.parse(el.event.time), postDelivery: false };
-    if (feedMatches(e, q, kind, t)) sorted.push(e);
+    if (feedMatches(e, q, kind, t, opts.work ?? 'all')) sorted.push(e);
   }
   sorted.sort((a, b) => b.t - a.t);
   if (opts.every) {
@@ -140,11 +146,18 @@ function WorkGlyph({ event, t }: { event: FlowEvent; t: Translate }): JSX.Elemen
   );
 }
 
-function FeedRow({ row, t, onOpenLane }: { row: FeedRowData; t: Translate; onOpenLane?: (key: string) => void }): JSX.Element {
+function FeedRow({ row, t, theme, tabIndex, onFocusRow, onOpenLane }: {
+  row: FeedRowData;
+  t: Translate;
+  theme: 'light' | 'dark';
+  tabIndex: number;
+  onFocusRow?: (key: string) => void;
+  onOpenLane?: (key: string) => void;
+}): JSX.Element {
   const e = row.event;
   const color = row.problem
     ? (e.kind === 'failed' ? PROBLEM_COLOR.failed : PROBLEM_COLOR.other)
-    : STAGE_COLOR[e.stage];
+    : stageColors(theme)[e.stage];
   const cls = row.group ? 'tlc-progress' : row.problem ? 'tlc-problem' : 'tlc-transition';
   const who = `${e.issue ? `#${e.issue} ` : ''}${stageName(t, e.stage)}`;
   let what: string;
@@ -170,13 +183,31 @@ function FeedRow({ row, t, onOpenLane }: { row: FeedRowData; t: Translate; onOpe
       e.latencyMs ? t('panel.lat', { d: dur(e.latencyMs) }) : ''
     ].filter(Boolean).join(' · ');
   }
+  const rowKey = row.group ? `${row.key}|${row.event.stage}|${row.event.attempt || 0}|${workOf(row.event)}` : row.event.id;
+  const activate = () => onOpenLane?.(row.key);
+  const moveFocus = (ev: React.KeyboardEvent, step: number) => {
+    const sibling = step < 0
+      ? ev.currentTarget.previousElementSibling
+      : ev.currentTarget.nextElementSibling;
+    if (sibling instanceof HTMLElement) {
+      ev.preventDefault();
+      sibling.focus();
+    }
+  };
   return (
     <li
       className={cls}
       style={{ borderInlineStartColor: color }}
-      tabIndex={0}
-      onClick={() => onOpenLane?.(row.key)}
-      onKeyDown={(ev) => { if (ev.key === 'Enter') onOpenLane?.(row.key); }}
+      role="button"
+      tabIndex={tabIndex}
+      data-feed-key={rowKey}
+      onClick={activate}
+      onFocus={() => onFocusRow?.(rowKey)}
+      onKeyDown={(ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); activate(); }
+        else if (ev.key === 'ArrowDown') moveFocus(ev, 1);
+        else if (ev.key === 'ArrowUp') moveFocus(ev, -1);
+      }}
     >
       <span className="tlc-ev-time" title={utc(e.t)}>{clockMs(e.t)}</span>
       <span className="tlc-feed-what"><WorkGlyph event={e} t={t} /> {what}</span>
@@ -192,13 +223,16 @@ function FeedRow({ row, t, onOpenLane }: { row: FeedRowData; t: Translate; onOpe
 export function LiveFeedPanel(props: {
   elements: SnapshotElement[];
   t: Translate;
+  theme: 'light' | 'dark';
+  workFilter?: WorkClass | 'all';
   onClose: () => void;
   onOpenLane?: (key: string) => void;
 }): JSX.Element {
-  const { elements, t, onClose, onOpenLane } = props;
+  const { elements, t, theme, workFilter = 'all', onClose, onOpenLane } = props;
   const [q, setQ] = useState('');
   const [kind, setKind] = useState('');
   const [every, setEvery] = useState(false);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [pending, setPending] = useState(0);
   const listRef = useRef<HTMLOListElement>(null);
   const seenRef = useRef(0);
@@ -230,7 +264,7 @@ export function LiveFeedPanel(props: {
     }
   };
 
-  const rows = feedRows(elements, { q, kind, every }, t);
+  const rows = useMemo(() => feedRows(elements, { q, kind, every, work: workFilter }, t), [elements, q, kind, every, workFilter, t]);
   return (
     <Panel variant="bordered" className="tlc-feed">
       <PanelHeader>
@@ -272,13 +306,27 @@ export function LiveFeedPanel(props: {
           </div>
           {pending > 0 && (
             <Button variant="secondary" className="tlc-feed-new" onClick={reveal} data-control="feed-new">
-              {t('feed.new', { n: pending })}
+              {t(pending === 1 ? 'feed.new.one' : 'feed.new', { n: pending })}
             </Button>
           )}
           <ol className="tlc-feed-list" ref={listRef} onScroll={onScroll}>
-            {rows.map((row) => (
-              <FeedRow key={row.group ? `${row.key}|${row.event.stage}|${row.event.attempt || 0}|${workOf(row.event)}` : row.event.id} row={row} t={t} onOpenLane={onOpenLane} />
-            ))}
+            {rows.map((row, index) => {
+              const rowKey = row.group ? `${row.key}|${row.event.stage}|${row.event.attempt || 0}|${workOf(row.event)}` : row.event.id;
+              // Roving tabindex: only one feed row is in the tab order; arrows
+              // move between rows (legacy feed keys), Enter/Space activates.
+              const tabbable = focusedKey === null ? index === 0 : focusedKey === rowKey;
+              return (
+                <FeedRow
+                  key={rowKey}
+                  row={row}
+                  t={t}
+                  theme={theme}
+                  tabIndex={tabbable ? 0 : -1}
+                  onFocusRow={setFocusedKey}
+                  onOpenLane={onOpenLane}
+                />
+              );
+            })}
           </ol>
         </PanelMainBody>
       </PanelMain>

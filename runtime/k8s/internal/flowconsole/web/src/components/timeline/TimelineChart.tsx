@@ -55,6 +55,33 @@ const FALLBACK_HUE = '#8f8e86';
 const stageIndex = (stage: string) => STAGE_ORDER.indexOf(stage);
 const stageInitial = (stage: string) => STAGE_INITIAL[stage] || stage.charAt(0).toUpperCase();
 
+// ---------- label ink on stage fills (WCAG 2.2 SC 1.4.3) ----------
+// The small bar and chip labels sit directly on the stage hue, so the ink is
+// picked per fill from its sRGB relative luminance (IEC 61966-2-1 transfer
+// curve, D65 weights). ''. keeps the CSS default #0e0e0d; mid-dark fills it
+// misses fall through to pure black, and fills too dark for black get white.
+// Worst shipped fill is dark-theme deploy #b0603a (L=0.179): #0e0e0d reaches
+// only 4.21:1, pure black 4.58:1 — and ~6.4:1 over the white running stripes,
+// where a light ink would drop to ~3.3:1. No shipped fill is dark enough to
+// take the light ink; it stays for future or unknown hues.
+const LUM_INK = 0.0044; // relative luminance of the .tlc-bar-label ink #0e0e0d
+const relLuminance = (hex: string): number => {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+};
+const contrastRatio = (l1: number, l2: number) =>
+  (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+const fillInkClass = (hex: string): string => {
+  const L = relLuminance(hex);
+  if (contrastRatio(L, LUM_INK) >= 4.5) return '';
+  if (contrastRatio(L, 0) >= 4.5) return ' tlc-ink-black';
+  return ' tlc-ink-light';
+};
+
 // ---------- formatting (ports of the legacy fmt* helpers, keyed on ms) ----------
 function fmtClock(ms: number, seconds = false): string {
   const d = new Date(ms);
@@ -183,6 +210,11 @@ export function closedTooltip(lane: Lane, group: Lane['closed'][number], t: Tran
   rows.push(['', t('closed.note')]);
   return { title: (lane.issue ? `#${lane.issue} · ` : '') + t('closed.title'), rows };
 }
+
+// Accessible name of a focusable hit rect: the tooltip's own title and rows,
+// flattened into one concise string.
+const tipLabel = (content: TipContent): string =>
+  [content.title, ...content.rows.map(([k, v]) => (k ? `${k} ${v}` : v))].join('; ');
 
 /** Keyboard lane navigation, a pure port of the legacy moves table: arrows
  * step one lane, PageUp/PageDown a viewport page, Home/End the edges. */
@@ -424,13 +456,69 @@ export function TimelineChart({
     (ev: ReactMouseEvent, content: TipContent) => setTip({ left: ev.clientX + 14, top: ev.clientY + 14, content }),
     []
   );
+  // The same tooltip, anchored on a focused hit rect instead of the pointer.
+  const showTipAt = useCallback((target: SVGRectElement, content: TipContent) => {
+    const r = target.getBoundingClientRect();
+    setTip({ left: r.left + 14, top: r.bottom + 6, content });
+  }, []);
   const hideTip = useCallback(() => setTip(null), []);
+
+  const focusLaneLabel = useCallback((group: Element | null) => {
+    const idx = group?.getAttribute('data-index');
+    const row = idx !== null && idx !== undefined ? labelsRef.current?.querySelector(`[data-index="${idx}"]`) : null;
+    if (row instanceof HTMLElement) row.focus();
+  }, []);
+
+  // Keyboard reachability of the tooltip hit rects: the lane label column
+  // keeps the chart's single tab stop (roving tabIndex), and ArrowRight on a
+  // focused lane row moves DOM focus into that lane's hit rects inside the
+  // SVG. Arrow keys then walk the lane's spans/markers, Enter/Space selects
+  // the lane and Escape returns to the label row. Hit rects stay
+  // tabIndex={-1}: they are reachable only through their lane row, so the
+  // page tab order never grows with the number of bars.
+  const onHitKeyDown = useCallback(
+    (ev: ReactKeyboardEvent<SVGRectElement>) => {
+      const group = ev.currentTarget.closest('g[data-lane]');
+      if (!group) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        focusLaneLabel(group);
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        const key = group.getAttribute('data-lane');
+        if (key) onSelectLane?.(key);
+        return;
+      }
+      const dir = ev.key === 'ArrowRight' || ev.key === 'ArrowDown' ? 1
+        : ev.key === 'ArrowLeft' || ev.key === 'ArrowUp' ? -1 : 0;
+      if (!dir) return;
+      const hits = Array.from(group.querySelectorAll<SVGRectElement>('.tlc-hit[data-tip]'));
+      const i = hits.indexOf(ev.currentTarget);
+      if (i < 0) return;
+      ev.preventDefault();
+      const to = hits[i + dir];
+      if (to) to.focus();
+      else if (dir < 0) focusLaneLabel(group);
+    },
+    [onSelectLane, focusLaneLabel]
+  );
 
   const onLaneKeyDown = useCallback(
     (ev: ReactKeyboardEvent<HTMLElement>, index: number, key: string) => {
       if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
         onSelectLane?.(key);
+        return;
+      }
+      // ArrowRight leaves the label column for the lane's tooltip hit rects.
+      if (ev.key === 'ArrowRight') {
+        const first = boxRef.current?.querySelector<SVGRectElement>(`g[data-lane][data-index="${index}"] .tlc-hit[data-tip]`);
+        if (first) {
+          ev.preventDefault();
+          first.focus();
+        }
         return;
       }
       const page = Math.max(1, Math.floor((labelsRef.current?.clientHeight || 480) / LANE_H) - 1);
@@ -543,18 +631,28 @@ export function TimelineChart({
     lane.closed.forEach((group, gi) => {
       const px = x(group.atMs);
       if (px <= -10 || px >= W + 10) return;
+      const tipContent = closedTooltip(lane, group, t);
       children.push(
         <g key={`closed-${gi}`} className="tlc-closed">
           <line className="tlc-closed-line" x1={px} x2={px} y1={cy - 8} y2={cy + 8} />
           <path className="tlc-closed-flag" d={`M${px},${cy - 8} l7,2.5 l-7,2.5 z`} />
           <rect
             className="tlc-hit"
+            data-tip=""
+            tabIndex={-1}
+            aria-label={tipLabel(tipContent)}
             x={px - 8}
             y={y0 + 16}
             width={16}
             height={LANE_H - 18}
-            onMouseMove={(ev) => showTip(ev, closedTooltip(lane, group, t))}
+            onMouseMove={(ev) => showTip(ev, tipContent)}
             onMouseLeave={hideTip}
+            onFocus={(ev) => {
+              onFocusLane?.(i);
+              showTipAt(ev.currentTarget, tipContent);
+            }}
+            onBlur={hideTip}
+            onKeyDown={onHitKeyDown}
             onClick={() => onSelectLane?.(lane.key)}
           />
         </g>
@@ -647,7 +745,7 @@ export function TimelineChart({
           const tx = x0 + width / 2;
           const cx = Math.max(tx, acc.chipEnd + 11);
           inner.push(<rect key="chip" x={cx - 5} y={cy - BAR_H / 2 - 12} width={10} height={10} rx={2.5} fill={color} />);
-          inner.push(<text key="chipt" className="tlc-chip-label" x={cx} y={cy - BAR_H / 2 - 4} textAnchor="middle">{stageInitial(s.stage)}</text>);
+          inner.push(<text key="chipt" className={`tlc-chip-label${fillInkClass(color)}`} x={cx} y={cy - BAR_H / 2 - 4} textAnchor="middle">{stageInitial(s.stage)}</text>);
           if (cx !== tx) inner.push(<line key="chipl" x1={cx - 5} x2={tx} y1={cy - BAR_H / 2 - 2} y2={cy - BAR_H / 2} stroke={color} strokeWidth={1} />);
           acc.chipEnd = cx;
         }
@@ -656,10 +754,14 @@ export function TimelineChart({
         const name = stageNameOf(t, s.stage) + (s.attempt > 1 && s.stage === 'execution' ? ` #${s.attempt}` : '');
         const label = room >= name.length * 6.3 ? name : room >= 9 ? stageInitial(s.stage) : '';
         if (label) {
+          // Outline and hatched bars show the surface through, so their label
+          // keeps the theme text ink; solid fills pick an ink per fill
+          // luminance (see fillInkClass).
+          const onSurface = s.outcome === 'waiting' || s.outcome === 'blocked' || s.outcome === 'quarantined';
           inner.push(
             <text
               key="lbl"
-              className={`tlc-bar-label${s.outcome === 'waiting' || s.outcome === 'blocked' || s.outcome === 'quarantined' ? ' tlc-bar-label--light' : ''}`}
+              className={`tlc-bar-label${onSurface ? ' tlc-bar-label--light' : fillInkClass(color)}`}
               x={x0 + 5}
               y={cy + 4}
             >
@@ -681,17 +783,27 @@ export function TimelineChart({
       }
       acc.lastEnd = Math.max(acc.lastEnd, box.x1);
       if (s === lane.final) acc.finalBox = box;
+      const tipContent = spanTooltip(lane, s, t, nowMs);
       children.push(
         <g key={`span-${si}`} opacity={dim ? 0.28 : 1}>
           {inner}
           <rect
             className="tlc-hit"
+            data-tip=""
+            tabIndex={-1}
+            aria-label={tipLabel(tipContent)}
             x={box.x0 - 3}
             y={y0 + 16}
             width={Math.max(box.x1 - box.x0, 6) + 6}
             height={LANE_H - 18}
-            onMouseMove={(ev) => showTip(ev, spanTooltip(lane, s, t, nowMs))}
+            onMouseMove={(ev) => showTip(ev, tipContent)}
             onMouseLeave={hideTip}
+            onFocus={(ev) => {
+              onFocusLane?.(i);
+              showTipAt(ev.currentTarget, tipContent);
+            }}
+            onBlur={hideTip}
+            onKeyDown={onHitKeyDown}
             onClick={() => onSelectLane?.(lane.key)}
           />
         </g>
@@ -722,6 +834,7 @@ export function TimelineChart({
       const px1 = x(c.t1Ms);
       const px = (px0 + px1) / 2;
       if (px < -10 || px > W + 10) return;
+      const tipContent = markerTooltip(lane, c.items, t);
       children.push(
         <g key={`mk-${ci}`} className="tlc-marker">
           <MarkerGlyph type={c.top.type} px={px} cy={my} />
@@ -735,19 +848,32 @@ export function TimelineChart({
           )}
           <rect
             className="tlc-hit"
+            data-tip=""
+            tabIndex={-1}
+            aria-label={tipLabel(tipContent)}
             x={px0 - 9}
             y={my - 9}
             width={px1 - px0 + 18 + (c.items.length > 1 ? 12 : 0)}
             height={18}
-            onMouseMove={(ev) => showTip(ev, markerTooltip(lane, c.items, t))}
+            onMouseMove={(ev) => showTip(ev, tipContent)}
             onMouseLeave={hideTip}
+            onFocus={(ev) => {
+              onFocusLane?.(i);
+              showTipAt(ev.currentTarget, tipContent);
+            }}
+            onBlur={hideTip}
+            onKeyDown={onHitKeyDown}
             onClick={() => onSelectLane?.(lane.key)}
           />
         </g>
       );
     });
 
-    laneNodes.push(<g key={lane.key}>{children}</g>);
+    laneNodes.push(
+      <g key={lane.key} data-lane={lane.key} data-index={i}>
+        {children}
+      </g>
+    );
   });
 
   return (
@@ -775,7 +901,7 @@ export function TimelineChart({
         </svg>
       </div>
       <div className="tlc-body">
-        <div className="tlc-labels" ref={labelsRef} role="list" aria-label={t('lanes.aria')} aria-rowcount={lanes.length}>
+        <div className="tlc-labels" ref={labelsRef} role="list" aria-label={t('lanes.aria')}>
           {lanes.map((lane, index) => (
             <LaneLabel
               key={lane.key}

@@ -226,6 +226,15 @@ export interface FactoryDocument {
   productionUrl?: string;
 }
 
+/** Response of /api/factory?lane=<lane>: one flow, with the window of its lane's retained events. */
+export interface FactoryFlowDocument {
+  version: 'ai-sdlc.flow-factory/v1';
+  window: FactoryWindow;
+  outerLoop: boolean;
+  productionUrl?: string;
+  flow: FactoryFlow;
+}
+
 export interface ConsoleStatus {
   source?: string;
   healthy?: boolean;

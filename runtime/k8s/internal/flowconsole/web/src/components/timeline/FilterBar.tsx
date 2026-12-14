@@ -20,6 +20,8 @@ export interface TimelineFilter {
   sort: 'recent' | 'problems';
   range: 1 | 6 | 24 | 'fit';
   follow: boolean;
+  /** Funnel band key filtering lanes by their current station; '' = all. */
+  current: string;
 }
 
 const STATUS_OPTIONS: TimelineFilter['status'][] = ['all', 'inflight', 'delivered', 'failed', 'blocked'];
@@ -134,7 +136,7 @@ export function RangeFollowControls(props: {
         {RANGE_OPTIONS.map((range) => (
           <ToggleGroupItem
             key={String(range)}
-            text={range === 'fit' ? t('fit') : `${range} h`}
+            text={range === 'fit' ? t('fit') : t('range.hours', { n: range })}
             isSelected={value.range === range}
             onChange={() => update({ range })}
             data-control="range"

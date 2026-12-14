@@ -73,6 +73,12 @@
   opacity: 0.55;
 }
 
+/* The active funnel band filtering the chart gets the accent ring. */
+.tlc-funnel-band.tlc-active {
+  border-color: var(--pf-t--global--border--color--clicked, var(--pf-t--global--color--brand--default));
+  background: var(--pf-t--global--background--color--action--plain--clicked, rgb(0 102 204 / 10%));
+}
+
 .tlc-funnel-count {
   font-weight: var(--pf-t--global--font--weight--body--bold);
 }
@@ -340,9 +346,10 @@
 
 .tlc-feed-filters {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--pf-t--global--spacer--md);
+  row-gap: var(--pf-t--global--spacer--xs);
+  column-gap: var(--pf-t--global--spacer--md);
   margin-block-end: var(--pf-t--global--spacer--sm);
 }
 
@@ -395,6 +402,15 @@
 
 .tlc-feed-list li:hover {
   background: var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 8%));
+}
+
+.tlc-feed-list li[role='button'] {
+  cursor: pointer;
+}
+
+.tlc-feed-list li:focus-visible {
+  outline: 2px solid var(--pf-t--global--border--color--clicked, var(--pf-t--global--color--brand--default));
+  outline-offset: -2px;
 }
 
 .tlc-feed-list .tlc-ev-time {
@@ -507,6 +523,7 @@
 
 .tlc-worknow-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--lg);

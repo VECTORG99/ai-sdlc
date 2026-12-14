@@ -241,6 +241,191 @@
   gap: var(--pf-t--global--spacer--sm);
 }
 
+/* Per-flow drill-down (#/flow/<owner>/<repo>/<n>): the PatternFly port of the
+   legacy .fv-* / .pg-stepper styles of ui/app.css. */
+
+.aisf-flow-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pf-t--global--spacer--sm);
+  flex-wrap: wrap;
+  margin-block-end: var(--pf-t--global--spacer--lg);
+}
+
+.aisf-flow-head h1 {
+  margin-block-end: 0;
+}
+
+.aisf-flow-head h1:focus {
+  outline: none;
+}
+
+.aisf-flow-summary {
+  font-size: var(--pf-t--global--font--size--lg);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  margin-block: 0 var(--pf-t--global--spacer--xs);
+}
+
+.aisf-flow-activity {
+  margin-block: 0 var(--pf-t--global--spacer--sm);
+}
+
+.aisf-flow-links {
+  display: flex;
+  gap: var(--pf-t--global--spacer--lg);
+  flex-wrap: wrap;
+  font-size: var(--pf-t--global--font--size--sm);
+  margin-block: 0 var(--pf-t--global--spacer--lg);
+}
+
+.aisf-stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
+  row-gap: var(--pf-t--global--spacer--md);
+}
+
+.aisf-step {
+  position: relative;
+  padding: 1.75rem 0.625rem 0.25rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--pf-t--global--font--size--sm);
+  min-width: 0;
+}
+
+.aisf-step::before {
+  content: '';
+  position: absolute;
+  top: 0.625rem;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 20%));
+}
+
+.aisf-step-reached::before {
+  background: var(--pf-t--global--color--status--success--default);
+}
+
+.aisf-step-dot {
+  position: absolute;
+  top: 0.1875rem;
+  left: 0;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 50%;
+  background: var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 20%));
+  border: 3px solid var(--pf-t--global--background--color--primary--default, transparent);
+  box-sizing: border-box;
+}
+
+.aisf-step-reached .aisf-step-dot {
+  background: var(--pf-t--global--color--status--success--default);
+}
+
+.aisf-step-current .aisf-step-dot {
+  background: var(--pf-t--global--color--status--info--default);
+  box-shadow: 0 0 0 3px rgb(0 102 204 / 35%);
+}
+
+.aisf-step-blocked .aisf-step-dot {
+  background: repeating-linear-gradient(135deg, var(--pf-t--global--color--status--warning--default) 0 3px, transparent 3px 5px);
+}
+
+.aisf-step-failed .aisf-step-dot,
+.aisf-step-stopped .aisf-step-dot {
+  background: var(--pf-t--global--color--status--danger--default);
+  border-radius: 3px;
+}
+
+.aisf-step-not-configured .aisf-step-dot {
+  background: transparent;
+  border: 2px dashed var(--pf-t--global--border--color--default);
+}
+
+.aisf-step-not-configured::before {
+  background: repeating-linear-gradient(90deg, var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 20%)) 0 4px, transparent 4px 8px);
+}
+
+.aisf-step-name {
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+.aisf-step-pending .aisf-step-name,
+.aisf-step-not-configured .aisf-step-name {
+  color: var(--pf-t--global--text--color--subtle);
+  font-weight: normal;
+}
+
+.aisf-step-state {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.aisf-step-failed .aisf-step-state,
+.aisf-step-stopped .aisf-step-state {
+  color: var(--pf-t--global--color--status--danger--default);
+}
+
+.aisf-step-blocked .aisf-step-state {
+  color: var(--pf-t--global--color--status--warning--default);
+}
+
+.aisf-step-current .aisf-step-state {
+  color: var(--pf-t--global--color--status--info--default);
+}
+
+.aisf-step-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.aisf-step-gap,
+.aisf-step-attempt,
+.aisf-step-trace {
+  color: var(--pf-t--global--text--color--subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.aisf-step-diag {
+  color: var(--pf-t--global--color--status--danger--default);
+  overflow-wrap: anywhere;
+}
+
+.aisf-step-trace {
+  overflow-wrap: anywhere;
+}
+
+.aisf-flow-modules h2 {
+  margin-block: var(--pf-t--global--spacer--md) var(--pf-t--global--spacer--xs);
+  font-size: var(--pf-t--global--font--size--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.aisf-flow-modules ul {
+  margin: 0;
+  padding-inline-start: var(--pf-t--global--spacer--lg);
+  font-size: var(--pf-t--global--font--size--sm);
+}
+
+.aisf-module-failed,
+.aisf-module-stopped {
+  color: var(--pf-t--global--color--status--danger--default);
+}
+
+.aisf-module-blocked {
+  color: var(--pf-t--global--color--status--warning--default);
+}
+
+.aisf-flow-note {
+  margin-block: var(--pf-t--global--spacer--md) 0;
+}
+
 @media (max-width: 48rem) {
   .aisf-failure-list li {
     grid-template-columns: 1fr auto;

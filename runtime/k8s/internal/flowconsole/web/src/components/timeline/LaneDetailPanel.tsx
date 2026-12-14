@@ -15,7 +15,7 @@ import type { Translate } from '../../i18n';
 import type { FlowEvent } from '../../types';
 import {
   INSTANT_STAGES,
-  STAGE_COLOR,
+  stageColors,
   STAGE_INITIAL,
   workOf,
   type Lane,
@@ -97,7 +97,8 @@ interface BreakdownPart {
 
 /** The latest attempt as one bar: each stage's queue wait (hatched) and run
  * (solid), in order, proportional to time (legacy renderBreakdown). */
-function StageBreakdown({ lane, t }: { lane: Lane; t: Translate }): JSX.Element | null {
+function StageBreakdown({ lane, t, theme }: { lane: Lane; t: Translate; theme: 'light' | 'dark' }): JSX.Element | null {
+  const colors = stageColors(theme);
   const attempt = lane.attempts || 0;
   const spans = lane.spans
     .filter((s: LaneSpan) => !INSTANT_STAGES.has(s.stage) && s.stage !== 'admission' && (s.attempt || 0) === attempt && s.startMs !== null)
@@ -131,7 +132,7 @@ function StageBreakdown({ lane, t }: { lane: Lane; t: Translate }): JSX.Element 
           <span
             key={i}
             className={`tlc-bd-seg${p.wait ? ' tlc-bd-wait' : ''}${p.open ? ' tlc-bd-open' : ''}`}
-            style={{ flexGrow: p.ms, '--tlc-seg': STAGE_COLOR[p.stage] } as React.CSSProperties}
+            style={{ flexGrow: p.ms, '--tlc-seg': colors[p.stage] } as React.CSSProperties}
             title={label(p)}
           >
             {!p.wait && p.ms / total > 0.08 ? STAGE_INITIAL[p.stage] : ''}
@@ -235,8 +236,9 @@ export function LaneDetailPanel(props: {
   nowMs: number;
   onClose: () => void;
   t: Translate;
+  theme: 'light' | 'dark';
 }): JSX.Element {
-  const { lane, nowMs, onClose, t } = props;
+  const { lane, nowMs, onClose, t, theme } = props;
   return (
     <Panel variant="bordered" className="tlc-detail">
       <PanelHeader>
@@ -255,7 +257,7 @@ export function LaneDetailPanel(props: {
             {lane.deliveryMs !== null ? <MetaItem term={t('panel.ttd')}>{dur(lane.deliveryMs)}</MetaItem> : null}
             <MetaItem term={t('panel.events')}>{String(lane.events.length)}</MetaItem>
           </DescriptionList>
-          <StageBreakdown lane={lane} t={t} />
+          <StageBreakdown lane={lane} t={t} theme={theme} />
           <EventList lane={lane} t={t} />
         </PanelMainBody>
       </PanelMain>

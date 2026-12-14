@@ -278,6 +278,17 @@ a.tlc-issue:hover {
   stroke: var(--tlc-surface-1);
   stroke-width: 1;
 }
+/* Per-fill label ink overrides, applied by fillInkClass() in TimelineChart for
+   WCAG 2.2 SC 1.4.3 (small text on stage fills): pure black for the mid-dark
+   fills #0e0e0d misses (e.g. dark-theme deploy #b0603a, 4.58:1), white for
+   fills too dark for black. Declared after the label rules to win at equal
+   specificity. */
+.tlc-ink-black {
+  fill: #000000;
+}
+.tlc-ink-light {
+  fill: #ffffff;
+}
 .tlc-diag {
   fill: var(--tlc-diag-text);
   font-size: 11.5px;
@@ -300,6 +311,14 @@ a.tlc-issue:hover {
 .tlc-hit {
   fill: transparent;
   cursor: pointer;
+}
+/* Keyboard focus reaches hit rects only through the lane row (roving
+   tabIndex={-1}); a dashed accent ring shows which span/marker is focused. */
+.tlc-hit:focus-visible {
+  outline: none;
+  stroke: var(--tlc-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
 }
 
 /* ---------- markers ---------- */

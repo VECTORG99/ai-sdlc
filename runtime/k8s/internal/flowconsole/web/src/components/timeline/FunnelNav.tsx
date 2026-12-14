@@ -1,6 +1,6 @@
 import type { JSX } from 'react';
 import type { Translate } from '../../i18n';
-import { STAGE_COLOR, STAGE_INITIAL, type FunnelBand } from '../../utils/timeline';
+import { stageColors, STAGE_INITIAL, type FunnelBand } from '../../utils/timeline';
 
 // verb.* names the running form of a stage ("generating"); stages without a
 // verb entry fall back to their noun label, like the legacy stageVerb.
@@ -22,9 +22,13 @@ const bandNote = (t: Translate, band: FunnelBand): string | null =>
 export function FunnelNav(props: {
   bands: FunnelBand[];
   onBandClick?: (band: FunnelBand) => void;
+  /** The band key filtering the chart right now, if any (for aria-pressed). */
+  activeKey?: string;
+  theme?: 'light' | 'dark';
   t: Translate;
 }): JSX.Element {
-  const { bands, onBandClick, t } = props;
+  const { bands, onBandClick, activeKey, theme = 'dark', t } = props;
+  const colors = stageColors(theme);
   return (
     <nav className="tlc-funnel" aria-label={t('funnel.aria')}>
       <span className="tlc-funnel-title">{t('funnel.title')}</span>
@@ -35,9 +39,9 @@ export function FunnelNav(props: {
           <button
             type="button"
             key={band.key}
-            className={`tlc-funnel-band${band.count === 0 ? ' tlc-zero' : ''}`}
-            aria-pressed="false"
-            aria-label={t('funnel.label', { name, n: band.count })}
+            className={`tlc-funnel-band${band.count === 0 ? ' tlc-zero' : ''}${activeKey === band.key ? ' tlc-active' : ''}`}
+            aria-pressed={activeKey === band.key}
+            aria-label={t(band.count === 1 ? 'funnel.label.one' : 'funnel.label', { name, n: band.count })}
             title={note ?? undefined}
             onClick={() => onBandClick?.(band)}
             data-control="funnel-band"
@@ -45,7 +49,7 @@ export function FunnelNav(props: {
           >
             <span
               className={`tlc-swatch${band.swatch ? ` tlc-swatch-${band.swatch}` : ''}`}
-              style={band.stage ? { background: STAGE_COLOR[band.stage] } : undefined}
+              style={band.stage ? { background: colors[band.stage] } : undefined}
               aria-hidden="true"
             >
               {band.stage ? STAGE_INITIAL[band.stage] : ''}

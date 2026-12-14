@@ -16,6 +16,12 @@ export const STAGE_COLORS = {
 } as const;
 export const STAGE_COLOR: Record<string, string> = { ...STAGE_COLORS.dark };
 
+/** The stage palette of one theme, for chrome swatches that must match the
+ * chart's bars in the same theme. */
+export function stageColors(theme: 'light' | 'dark'): Record<string, string> {
+  return { ...STAGE_COLORS[theme] };
+}
+
 // Instant stages draw as a dot and can never be "running": intake and planning.
 export const INSTANT_STAGES: ReadonlySet<string> = new Set(['intake', 'planning']);
 
@@ -149,6 +155,8 @@ export interface LaneFilter {
   work?: WorkClass | 'all';
   component?: string;
   issueText?: string;
+  /** Funnel band key: only lanes whose current station it is. */
+  current?: string;
 }
 
 export interface FunnelBand {
@@ -444,6 +452,7 @@ export function filterLanes(lanes: Lane[], opts: LaneFilter = {}): Lane[] {
   const q = (opts.issueText || '').trim().toLowerCase().replace(/^#/, '');
   return lanes.filter((l) => {
     if (opts.status && opts.status !== 'all' && l.classification !== opts.status) return false;
+    if (opts.current && l.current !== opts.current) return false;
     if (opts.component && !l.components.has(opts.component)) return false;
     if (opts.work && opts.work !== 'all' && !l.events.some((e) => workMatches(opts.work, e))) return false;
     if (q) {

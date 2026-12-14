@@ -1,8 +1,11 @@
-import type { FactoryDocument, FlowSnapshot, WorkDocument } from '../types';
+import type { FactoryDocument, FactoryFlowDocument, FlowSnapshot, WorkDocument } from '../types';
 
 export const REQUEST_TIMEOUT_MS = 8000;
 
-async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
+// 404 reads as null, like the legacy getJSON (ui/app.js): for the per-lane
+// endpoint it is "no such flow", for the rest it becomes the usual
+// "unexpected document" error on the version check.
+async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -16,6 +19,7 @@ async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
   try {
     const response = await fetch(path, { cache: 'no-store', signal: controller.signal });
+    if (response.status === 404) return null;
     if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
     return await response.json() as T;
   } catch (error) {
@@ -31,6 +35,17 @@ async function getJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
 export async function fetchFactory(signal?: AbortSignal): Promise<FactoryDocument> {
   const doc = await getJSON<FactoryDocument>('/api/factory', signal);
   if (!doc || doc.version !== 'ai-sdlc.flow-factory/v1') throw new Error('unexpected factory document');
+  return doc;
+}
+
+// One lane of the factory view for the per-flow drill-down; null when the
+// console retains no events of that flow.
+export async function fetchFactoryFlow(lane: string, signal?: AbortSignal): Promise<FactoryFlowDocument | null> {
+  const doc = await getJSON<FactoryFlowDocument>(`/api/factory?lane=${encodeURIComponent(lane)}`, signal);
+  if (doc === null) return null;
+  if (doc.version !== 'ai-sdlc.flow-factory/v1' || !doc.flow || doc.flow.lane !== lane) {
+    throw new Error('unexpected factory flow document');
+  }
   return doc;
 }
 

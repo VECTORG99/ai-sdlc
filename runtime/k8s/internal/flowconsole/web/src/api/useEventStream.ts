@@ -12,6 +12,10 @@ const RESYNC_PAGE = 5000;
 // with the server's `retry: 3000`.
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 60000;
+// Client-side retention cap: the server evicts old entries but never told the
+// client to drop them, so a console open for days would grow without bound.
+// At 110% of the cap the oldest tenth is pruned in one pass.
+const RETENTION_CAP = 20000;
 
 export interface EventStreamState {
   // Every element the stream or a resync delivered, deduplicated by cursor and
@@ -85,6 +89,11 @@ export function useEventStream(): EventStreamState {
           byCursor.set(el.cursor, el);
           lastCursor = Math.max(lastCursor, el.cursor);
         }
+      }
+      if (byCursor.size > RETENTION_CAP * 1.1) {
+        const ordered = Array.from(byCursor.keys()).sort((a, b) => a - b);
+        const drop = ordered.slice(0, Math.floor(RETENTION_CAP * 0.1));
+        for (const key of drop) byCursor.delete(key);
       }
     };
 
