@@ -86,7 +86,7 @@ window.FLOW_I18N = {
     'stage.release': 'release', 'verb.release': 'releasing', 'noun.release': 'release',
     'stage.deploy': 'deploy', 'verb.deploy': 'deploying', 'noun.deploy': 'deployment',
     'stage.production-verify': 'verify production', 'verb.production-verify': 'verifying production', 'noun.production-verify': 'production verification',
-    'lg.cluster': 'Nearby markers (count)', 'lg.calls': 'Model calls (ticks)', 'lg.chip': 'Short run (stage initial)', 'lg.attempt': 'Next attempt begins',
+    'lg.group.stages': 'Stages in flow order', 'lg.group.outcomes': 'Outcome encodings', 'lg.group.markers': 'Markers', 'lg.group.work': 'Work classes', 'lg.cluster': 'Nearby markers (count)', 'lg.calls': 'Model calls (ticks)', 'lg.chip': 'Short run (stage initial)', 'lg.attempt': 'Next attempt begins',
     // Factory view (factory.js, /api/factory).
     'view.aria': 'View', 'view.timeline': 'Timeline', 'view.factory': 'Factory', 'view.overview': 'Overview', 'view.flows': 'Flows', 'view.factory.title': 'The flow as a factory: yield, stations, bottleneck, lots and incidents',
     'ov.status': 'Status', 'ov.performance': 'Performance', 'ov.attention': 'Needs attention', 'ov.attention.none': 'No open incidents and no blocked work.', 'ov.no-incidents': 'No open incidents', 'fx.seg.blocked': '{n} blocked', 'fx.seg.delivered.one': '{n} delivered', 'fx.seg.inflight.one': '{n} in progress', 'fx.seg.blocked.one': '{n} blocked', 'fx.seg.failed.one': '{n} failed or stopped',
@@ -251,7 +251,7 @@ window.FLOW_I18N = {
     'stage.release': 'liberar', 'verb.release': 'liberando', 'noun.release': 'liberación',
     'stage.deploy': 'desplegar', 'verb.deploy': 'desplegando', 'noun.deploy': 'despliegue',
     'stage.production-verify': 'verificar producción', 'verb.production-verify': 'verificando producción', 'noun.production-verify': 'verificación en producción',
-    'lg.cluster': 'Marcas cercanas (cantidad)', 'lg.calls': 'Llamadas al modelo (marcas)', 'lg.chip': 'Ejecución corta (inicial de la etapa)', 'lg.attempt': 'Comienza el siguiente intento',
+    'lg.group.stages': 'Etapas en orden de flujo', 'lg.group.outcomes': 'Formas de resultado', 'lg.group.markers': 'Marcadores', 'lg.group.work': 'Clases de trabajo', 'lg.cluster': 'Marcas cercanas (cantidad)', 'lg.calls': 'Llamadas al modelo (marcas)', 'lg.chip': 'Ejecución corta (inicial de la etapa)', 'lg.attempt': 'Comienza el siguiente intento',
     // Vista de fábrica (factory.js, /api/factory).
     'view.aria': 'Vista', 'view.timeline': 'Línea de tiempo', 'view.factory': 'Fábrica', 'view.overview': 'Resumen', 'view.flows': 'Flujos', 'view.factory.title': 'El flujo como fábrica: rendimiento, estaciones, cuello de botella, lotes e incidentes',
     'ov.status': 'Estado', 'ov.performance': 'Rendimiento', 'ov.attention': 'Necesita atención', 'ov.attention.none': 'Sin incidentes abiertos ni trabajo bloqueado.', 'ov.no-incidents': 'Sin incidentes abiertos', 'fx.seg.blocked': '{n} bloqueados', 'fx.seg.delivered.one': '{n} entregado', 'fx.seg.inflight.one': '{n} en curso', 'fx.seg.blocked.one': '{n} bloqueado', 'fx.seg.failed.one': '{n} fallido o detenido',

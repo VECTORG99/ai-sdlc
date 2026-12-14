@@ -1,4 +1,4 @@
-import { Button, Card, CardBody, CardTitle } from '@patternfly/react-core';
+import { Button } from '@patternfly/react-core';
 import { useState, type JSX } from 'react';
 import { dur } from '../../format';
 import type { Translate } from '../../i18n';
@@ -78,18 +78,17 @@ export function ProblemsPanel(props: {
   const [shown, setShown] = useState(STEP);
   const nowMs = Date.now();
   return (
-    <Card className="tlc-problems">
-      <CardTitle component="h2">
-        {t('problems.title')} <span className="aisf-muted">{lanes.length}</span>
-      </CardTitle>
-      <CardBody>
-        <ProblemsList lanes={lanes} shown={shown} nowMs={nowMs} onOpenLane={onOpenLane} t={t} />
-        {lanes.length > shown && (
-          <Button variant="link" onClick={() => setShown((n) => n + STEP)} data-control="problems-more">
-            {t('problems.more', { n: Math.min(shown + STEP, lanes.length) })}
-          </Button>
-        )}
-      </CardBody>
-    </Card>
+    <section className="tlc-problems" aria-label={t('problems.title')}>
+      <h2 className="tlc-section-head">
+        <span>{t('problems.title')}</span>
+        <span className="tlc-problems-count">{lanes.length}</span>
+      </h2>
+      <ProblemsList lanes={lanes} shown={shown} nowMs={nowMs} onOpenLane={onOpenLane} t={t} />
+      {lanes.length > shown && (
+        <Button variant="link" onClick={() => setShown((n) => n + STEP)} data-control="problems-more">
+          {t('problems.more', { n: Math.min(shown + STEP, lanes.length) })}
+        </Button>
+      )}
+    </section>
   );
 }

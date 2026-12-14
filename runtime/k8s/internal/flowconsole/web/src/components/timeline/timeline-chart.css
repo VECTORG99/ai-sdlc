@@ -349,6 +349,7 @@ a.tlc-issue:hover {
   stroke-width: 1.5;
   stroke-dasharray: 4 3;
 }
+.tlc-axis text.tlc-now-label,
 .tlc-now-label {
   fill: var(--tlc-surface-0);
   font-size: 10px;

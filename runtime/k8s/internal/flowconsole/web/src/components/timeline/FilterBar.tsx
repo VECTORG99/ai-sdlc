@@ -41,6 +41,7 @@ export function FilterBar(props: {
   const update = (patch: Partial<TimelineFilter>) => onChange({ ...value, ...patch });
   return (
     <div className="tlc-filterbar" role="group" aria-label={t('filters')}>
+      <div className="tlc-filterbar-cluster">
       <ToggleGroup aria-label={t('status.filter')} isCompact>
         {STATUS_OPTIONS.map((status) => (
           <ToggleGroupItem
@@ -112,7 +113,8 @@ export function FilterBar(props: {
           <FormSelectOption value="problems" label={t('sort.problems')} />
         </FormSelect>
       </label>
-      <span className="tlc-spacer" aria-hidden="true" />
+      </div>
+      <div className="tlc-filterbar-cluster tlc-filterbar-view">
       <ToggleGroup aria-label={t('range')} isCompact>
         {RANGE_OPTIONS.map((range) => (
           <ToggleGroupItem
@@ -135,6 +137,7 @@ export function FilterBar(props: {
       >
         {t('follow')}
       </Button>
+      </div>
     </div>
   );
 }

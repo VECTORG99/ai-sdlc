@@ -222,26 +222,41 @@ export function LegendSection(props: { t: Translate; theme: 'light' | 'dark' }):
       label: `${WORK_GLYPH.automated} ${t('lg.automated')}`
     }
   ];
+  const groups: { key: string; items: typeof items }[] = [
+    { key: 'outcomes', items: items.filter((i) => ['completed', 'running', 'waiting', 'failed', 'stopped-safely', 'blocked', 'quarantined'].includes(i.key)) },
+    { key: 'markers', items: items.filter((i) => ['degraded', 'retried', 'stale', 'cluster', 'closed'].includes(i.key)) },
+    { key: 'work', items: items.filter((i) => ['generative', 'automated'].includes(i.key)) }
+  ];
   return (
     <section className="tlc-legend" aria-label={t('legend')}>
       <h2>{t('legend')}</h2>
       <LegendDefs colors={colors} />
-      <ul className="tlc-legend-stages">
-        {STAGE_ORDER.map((stage) => (
-          <li key={stage}>
-            <span className="tlc-swatch" style={{ background: colors[stage] }} aria-hidden="true" />
-            <span>{t(`stage.${stage}`)}</span>
-          </li>
+      <div className="tlc-legend-grid">
+        <div className="tlc-legend-group tlc-legend-group-stages">
+          <h3>{t('lg.group.stages')}</h3>
+          <ul className="tlc-legend-stages">
+            {STAGE_ORDER.map((stage) => (
+              <li key={stage}>
+                <span className="tlc-swatch" style={{ background: colors[stage] }} aria-hidden="true" />
+                <span>{t(`stage.${stage}`)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {groups.map((group) => (
+          <div className="tlc-legend-group" key={group.key}>
+            <h3>{t(`lg.group.${group.key}`)}</h3>
+            <ul className="tlc-legend-items">
+              {group.items.map((item) => (
+                <li key={item.key}>
+                  <svg width={40} height={20} viewBox="0 0 40 20" aria-hidden="true">{item.draw}</svg>
+                  <span>{item.label}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         ))}
-      </ul>
-      <ul className="tlc-legend-items">
-        {items.map((item) => (
-          <li key={item.key}>
-            <svg width={40} height={20} viewBox="0 0 40 20" aria-hidden="true">{item.draw}</svg>
-            <span>{item.label}</span>
-          </li>
-        ))}
-      </ul>
+      </div>
     </section>
   );
 }

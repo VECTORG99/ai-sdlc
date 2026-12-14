@@ -1,4 +1,3 @@
-import { Card, CardBody } from '@patternfly/react-core';
 import type { JSX } from 'react';
 import { dur } from '../../format';
 import type { Translate } from '../../i18n';
@@ -40,8 +39,7 @@ export function WorkStrip(props: {
   const empty = isEmpty(w);
   const sentence = workSentence(w, t);
   return (
-    <Card className="tlc-work">
-      <CardBody>
+    <section className="tlc-work" aria-label={t('work.title')}>
         <h2 className="tlc-work-title">
           {t('work.title')}{' '}
           <span className="tlc-work-share">{empty ? '–' : t('work.share', { p: share })}</span>
@@ -73,7 +71,6 @@ export function WorkStrip(props: {
             </span>
           ))}
         </p>
-      </CardBody>
-    </Card>
+    </section>
   );
 }
