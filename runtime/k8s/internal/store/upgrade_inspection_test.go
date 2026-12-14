@@ -139,7 +139,7 @@ func TestUpgradeObservationDetectsPartialMigrationWithoutClaimingRollback(t *tes
 	before := upgradeHistory(t, db)
 	catalog, _ := MigrationCatalog()
 	last := catalog[len(catalog)-1].Filename
-	if last != "0072_intake_repository_lanes.sql" {
+	if last != "0073_delivery_policy_frozen.sql" {
 		t.Fatal("Update the explicit final-file rollback assertions for the new migration")
 	}
 	// First pending file commits; fail recording the second file so its DDL and
@@ -227,9 +227,10 @@ func TestUpgradeObservationDetectsPartialMigrationWithoutClaimingRollback(t *tes
  AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='verification_stops_decision_check') LIKE '%candidate-dependencies-unavailable%'
  AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='tool_calls_state_check') LIKE '%timeout%'
  AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='publication_requests_reason_check') LIKE '%base-moved%'
- AND to_regclass('public.intake_lane_holds') IS NULL
- AND NOT EXISTS(SELECT 1 FROM pg_policy WHERE polname IN ('intake_lane_reader','intake_lane_hold_reader','intake_lane_hold_writer','intake_lane_hold_updater'))
- AND to_regprocedure('public.intake_plan_admission_exhausted(text)') IS NULL`).Scan(&finalFileAbsent); err != nil || !finalFileAbsent {
+ AND to_regclass('public.intake_lane_holds') IS NOT NULL
+ AND EXISTS(SELECT 1 FROM pg_policy WHERE polname='intake_lane_hold_writer')
+ AND to_regprocedure('public.intake_plan_admission_exhausted(text)') IS NOT NULL
+ AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='delivery_runs_reason_check') NOT LIKE '%policy-frozen%'`).Scan(&finalFileAbsent); err != nil || !finalFileAbsent {
 		t.Fatal("failed file DDL did not roll back", err)
 	}
 	if _, err = db.Pool.ExecContext(ctx, `DROP TRIGGER upgrade_failure ON public.schema_migrations; DROP FUNCTION public.reject_upgrade_record()`); err != nil {
