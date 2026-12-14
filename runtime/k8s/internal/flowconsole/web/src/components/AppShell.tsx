@@ -136,6 +136,7 @@ export function AppShell({ t, lang, theme, view, onLanguageChange, onThemeChange
       mainContainerId="main-content"
       mainTabIndex={-1}
       isContentFilled
+      isPlain
     >
       <PageSection type="tabs" padding={{ default: 'noPadding' }}>
         <Tabs

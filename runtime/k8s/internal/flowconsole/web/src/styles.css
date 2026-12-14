@@ -1,3 +1,21 @@
+/* Semantic work-type identity colors. PatternFly's nonstatus tokens are
+   pastel label FILLS (meant to sit behind dark text), not foreground colors —
+   invisible as text or bars on a light background. These tokens are readable
+   foregrounds in both themes; use the -soft pair for chip/fill backgrounds. */
+:root {
+  --aisf-gen: #5e40be;
+  --aisf-gen-soft: #d0c5f4;
+  --aisf-auto: #0f766e;
+  --aisf-auto-soft: #b9e5e5;
+}
+
+html.pf-v6-theme-dark {
+  --aisf-gen: #b6a6e9;
+  --aisf-gen-soft: #5e40be;
+  --aisf-auto: #5fc9c0;
+  --aisf-auto-soft: #0f766e;
+}
+
 /* Content that grows past the viewport (an expanded flow row, a long list)
    pops the page scrollbar in and out, shifting everything horizontally.
    Reserving the gutter keeps the layout put. */
@@ -95,11 +113,11 @@ html {
 /* Work-type identity: generative work is purple, automated work is teal — the
    same pair that marks the work class in chips and in the definitions legend. */
 .aisf-share-bar-gen {
-  background: var(--pf-t--global--color--nonstatus--purple--default);
+  background: var(--aisf-gen);
 }
 
 .aisf-share-bar-auto {
-  background: var(--pf-t--global--color--nonstatus--teal--default);
+  background: var(--aisf-auto);
 }
 
 .aisf-work-chip {
@@ -114,13 +132,13 @@ html {
 }
 
 .aisf-work-chip-gen {
-  color: var(--pf-t--global--color--nonstatus--purple--default);
-  background: color-mix(in srgb, var(--pf-t--global--color--nonstatus--purple--default) 12%, transparent);
+  color: var(--aisf-gen);
+  background: color-mix(in srgb, var(--aisf-gen-soft) 45%, transparent);
 }
 
 .aisf-work-chip-auto {
-  color: var(--pf-t--global--color--nonstatus--teal--default);
-  background: color-mix(in srgb, var(--pf-t--global--color--nonstatus--teal--default) 12%, transparent);
+  color: var(--aisf-auto);
+  background: color-mix(in srgb, var(--aisf-auto-soft) 45%, transparent);
 }
 
 /* Lean time semantics: processing is value-add time (green), queue time is
@@ -236,7 +254,6 @@ html {
 
 .aisf-progress-block {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--pf-t--global--spacer--sm);
   min-width: 12rem;
@@ -282,6 +299,10 @@ html {
 .aisf-progress-text {
   color: var(--pf-t--global--text--color--subtle);
   font-size: var(--pf-t--global--font--size--sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 /* The expanded row of a flow: a compact auto-fit grid of term-over-value

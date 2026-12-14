@@ -207,11 +207,11 @@
  * say "which class of work", not a status — the old info/warning status
  * tokens wrongly read as "information" and "warning". */
 .tlc-work-generative {
-  background: var(--pf-t--global--color--nonstatus--purple--default);
+  background: var(--aisf-gen);
 }
 
 .tlc-work-automated {
-  background: var(--pf-t--global--color--nonstatus--teal--default);
+  background: var(--aisf-auto);
 }
 
 .tlc-work-sentence {
@@ -227,11 +227,11 @@
 }
 
 .tlc-work-glyph-generative {
-  color: var(--pf-t--global--color--nonstatus--purple--default);
+  color: var(--aisf-gen);
 }
 
 .tlc-work-glyph-automated {
-  color: var(--pf-t--global--color--nonstatus--teal--default);
+  color: var(--aisf-auto);
 }
 
 /* ---------- lane detail panel ---------- */
@@ -631,11 +631,11 @@
 }
 
 .tlc-legend .tlc-work-badge-generative circle {
-  fill: var(--pf-t--global--color--nonstatus--purple--default);
+  fill: var(--aisf-gen);
 }
 
 .tlc-legend .tlc-work-badge-automated circle {
-  fill: var(--pf-t--global--color--nonstatus--teal--default);
+  fill: var(--aisf-auto);
 }
 
 .tlc-legend .tlc-work-badge text {

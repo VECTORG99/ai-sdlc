@@ -43,7 +43,7 @@ function progressBar(flow: FactoryFlow, t: Translate) {
           />
         ))}
       </span>
-      <span className="aisf-progress-text">{summary}</span>
+      <span className="aisf-progress-text" title={summary}>{summary}</span>
       {progressBadge(flow, t) && <Label color="purple" isCompact>{progressBadge(flow, t)}</Label>}
     </span>
   );
@@ -57,7 +57,7 @@ function detailText(flow: FactoryFlow, t: Translate): string {
 }
 
 function metaText(flow: FactoryFlow, t: Translate): string {
-  return `${flow.repaired ? `${t('fx.repaired')} · ` : ''}${(flow.attempts || 1) === 1 ? t('fx.attempts.one') : t('fx.attempts', { n: flow.attempts })}`;
+  return flow.repaired ? t('fx.repaired') : '';
 }
 
 // One field of the expanded row: a small term over a single-line value. The
@@ -182,8 +182,8 @@ export function FlowList({ flows, totalFlows, t }: FlowListProps) {
                       <Label color={state.color} isCompact>{state.text}</Label>
                     </Td>
                     <Td dataLabel={t('fx.col.detail')}>
-                      {detailText(flow, t)}{' '}
-                      <span className="aisf-muted">{metaText(flow, t)}</span>
+                      {detailText(flow, t)}
+                      {metaText(flow, t) && <span className="aisf-muted">{' · '}{metaText(flow, t)}</span>}
                     </Td>
                     <Td dataLabel={t('fx.col.attempts')} modifier="nowrap">{flow.attempts || 1}</Td>
                     <Td dataLabel={t('fx.col.lead')} modifier="nowrap">
