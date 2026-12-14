@@ -297,6 +297,11 @@ a.tlc-issue:hover {
 .tlc-diag--blocked {
   fill: var(--tlc-warn-text);
 }
+/* The work marks on bars stay ink-neutral on purpose: one mark must read on
+ * all thirteen stage fills in both themes, and the work-class identity hues
+ * would vanish on the violet and teal stages (build #7a6fd0/#9188e0,
+ * external-review #2fa5b5/#33b5c6, production-verify #3a9a8f/#4ab3a7). The
+ * purple/teal coding is taught by the legend badge and the chrome glyphs. */
 .tlc-gen-tick {
   stroke: var(--tlc-gen-tick);
   stroke-width: 1.5;

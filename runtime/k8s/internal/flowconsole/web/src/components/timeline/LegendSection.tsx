@@ -62,6 +62,20 @@ function Check({ cx, cy }: { cx: number; cy: number }): JSX.Element {
   );
 }
 
+// The work-class badge of the legend: a small disc in the class's identity
+// color (generative purple, automated teal) with its glyph, pinned to the
+// swatch's corner like the outcome badges. It teaches the color coding the
+// bar ticks themselves cannot carry — the ticks stay ink-neutral because one
+// mark must read on all thirteen stage fills of both themes.
+function WorkBadge({ work, cx, cy }: { work: 'generative' | 'automated'; cx: number; cy: number }): JSX.Element {
+  return (
+    <g className={`tlc-work-badge tlc-work-badge-${work}`}>
+      <circle cx={cx} cy={cy} r={4.5} />
+      <text x={cx} y={cy} dy="0.35em" textAnchor="middle">{WORK_GLYPH[work]}</text>
+    </g>
+  );
+}
+
 // The issue closed after its merge: a neutral flag on the bar row.
 function ClosedTick({ px, cy }: { px: number; cy: number }): JSX.Element {
   return (
@@ -143,7 +157,7 @@ export function LegendSection(props: { t: Translate; theme: 'light' | 'dark' }):
   const colors: Record<string, string> = STAGE_COLORS[theme];
   const color = colors.execution;
   const hatch = 'url(#tlc-hatch-execution)';
-  const items: { key: string; draw: ReactNode; label: string }[] = [
+  const items: { key: string; draw: ReactNode; label: ReactNode }[] = [
     {
       key: 'completed',
       draw: (<><rect x={1} y={2} width={32} height={16} rx={4} fill={color} /><Check cx={26} cy={10} /></>),
@@ -206,9 +220,10 @@ export function LegendSection(props: { t: Translate; theme: 'light' | 'dark' }):
         <>
           <rect x={1} y={2} width={32} height={16} rx={4} fill={color} />
           {[8, 14, 18, 26].map((px) => <line key={px} className="tlc-gen-tick" x1={px} x2={px} y1={13} y2={17} />)}
+          <WorkBadge work="generative" cx={33.5} cy={4.5} />
         </>
       ),
-      label: `${WORK_GLYPH.generative} ${t('lg.generative')}`
+      label: (<><span className="tlc-work-glyph-generative" aria-hidden="true">{WORK_GLYPH.generative}</span> {t('lg.generative')}</>)
     },
     {
       key: 'automated',
@@ -217,9 +232,10 @@ export function LegendSection(props: { t: Translate; theme: 'light' | 'dark' }):
           <rect x={1} y={2} width={32} height={16} rx={4} fill={color} />
           <line className="tlc-tool-run" x1={6} x2={16} y1={4.5} y2={4.5} />
           <line className="tlc-tool-run" x1={20} x2={28} y1={4.5} y2={4.5} />
+          <WorkBadge work="automated" cx={33.5} cy={4.5} />
         </>
       ),
-      label: `${WORK_GLYPH.automated} ${t('lg.automated')}`
+      label: (<><span className="tlc-work-glyph-automated" aria-hidden="true">{WORK_GLYPH.automated}</span> {t('lg.automated')}</>)
     }
   ];
   const groups: { key: string; items: typeof items }[] = [

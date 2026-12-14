@@ -126,6 +126,9 @@ describe('FilterBar', () => {
     for (const text of ['All', 'In flight', 'Delivered', 'Failed', 'Blocked', '⚙', '✦']) {
       expect(html).toContain(text);
     }
+    // The work glyphs carry the shared identity classes (purple/teal).
+    expect(html).toContain('tlc-work-glyph-generative');
+    expect(html).toContain('tlc-work-glyph-automated');
     expect(html).toContain('#196 or repository');
     const controls = renderToStaticMarkup(<RangeFollowControls value={value} onChange={() => {}} t={en} />);
     for (const text of ['1 h', '6 h', '24 h', 'Fit', 'Follow now']) {
@@ -326,6 +329,31 @@ describe('LaneDetailPanel', () => {
     expect(html).not.toContain('tlc-panelwork');
   });
 
+  it('colors waiting durations as waste and working durations as value', () => {
+    // A lane still in queue: the summary's age and the event's wait duration
+    // take the amber waste color.
+    const [queued] = buildLanes(snapshot([
+      ev({ stage: 'review', step: 'queued', kind: 'waiting', time: at(10), attempt: 1, durationMs: 5000 })
+    ]), NOW);
+    const waiting = renderToStaticMarkup(<LaneDetailPanel lane={queued} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
+    expect(waiting.match(/tlc-dur-wait/g)!.length).toBeGreaterThanOrEqual(2);
+
+    // A lane whose longest part is queue wait flags the bottleneck as waste.
+    const [waitHeavy] = buildLanes(snapshot([
+      ev({ stage: 'execution', step: 'queued', kind: 'waiting', time: at(10), attempt: 1 }),
+      ev({ stage: 'execution', step: 'claim', kind: 'started', time: at(200), attempt: 1 }),
+      ev({ stage: 'execution', step: 'done', kind: 'completed', time: at(250), attempt: 1 })
+    ]), NOW);
+    const breakdown = renderToStaticMarkup(<LaneDetailPanel lane={waitHeavy} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
+    expect(breakdown).toContain('tlc-bd-note tlc-dur-wait');
+    expect(breakdown).toContain('Longest: waiting for generate');
+
+    // The delivered lane's run durations and call latencies read as value.
+    const delivered = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
+    expect(delivered).toContain('tlc-dur-run');
+    expect(delivered).toContain('tlc-bd-note tlc-dur-run');
+  });
+
   it('filters the event list by the work filter', () => {
     const generative = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} workFilter="generative" onClose={() => {}} t={en} theme="dark" />);
     expect(generative).toContain('generate · 2 model calls — progressed');
@@ -427,6 +455,11 @@ describe('WorkStrip', () => {
     expect(html).toContain('12 model calls, 600 ms · 31 automated steps, 400 ms incl. 2 Tekton builds');
     expect(html).toContain('✦');
     expect(html).toContain('⚙');
+    // The split segments and key glyphs carry the work-class identity classes.
+    expect(html).toContain('tlc-work-seg tlc-work-generative');
+    expect(html).toContain('tlc-work-seg tlc-work-automated');
+    expect(html).toContain('tlc-work-glyph-generative');
+    expect(html).toContain('tlc-work-glyph-automated');
   });
 
   it('shows the empty state', () => {
@@ -449,8 +482,14 @@ describe('LegendSection', () => {
     for (const stage of ['intake', 'admission', 'planning', 'generate', 'verify', 'review', 'publish', 'external review', 'merge', 'build', 'release', 'deploy', 'verify production']) {
       expect(html).toContain(`>${stage}<`);
     }
-    for (const label of ['Completed (solid, ✓)', 'Running (striped, open end)', 'Blocked (hatched, ⏸)', 'Quarantined (hatched, ⛔)', 'Degraded', 'Retried attempt', 'Stale wait', 'Nearby markers (count)', 'Issue closed after merge (later revisions)', '✦ Generative', '⚙ Automated']) {
+    for (const label of ['Completed (solid, ✓)', 'Running (striped, open end)', 'Blocked (hatched, ⏸)', 'Quarantined (hatched, ⛔)', 'Degraded', 'Retried attempt', 'Stale wait', 'Nearby markers (count)', 'Issue closed after merge (later revisions)', 'Generative: model calls', 'Automated: Tekton tool runs']) {
       expect(html).toContain(label);
     }
+    // The work entries teach the identity colors: a badge on each swatch and
+    // the glyph in the label carrying the shared work-glyph class.
+    expect(html).toContain('tlc-work-badge tlc-work-badge-generative');
+    expect(html).toContain('tlc-work-badge tlc-work-badge-automated');
+    expect(html).toContain('tlc-work-glyph-generative');
+    expect(html).toContain('tlc-work-glyph-automated');
   });
 });

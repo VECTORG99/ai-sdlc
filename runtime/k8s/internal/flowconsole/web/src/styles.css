@@ -1,3 +1,10 @@
+/* Content that grows past the viewport (an expanded flow row, a long list)
+   pops the page scrollbar in and out, shifting everything horizontally.
+   Reserving the gutter keeps the layout put. */
+html {
+  scrollbar-gutter: stable;
+}
+
 .aisf-muted {
   color: var(--pf-t--global--text--color--subtle);
   font-size: var(--pf-t--global--font--size--sm);
@@ -83,6 +90,51 @@
   display: block;
   height: 100%;
   background: var(--pf-t--global--color--status--info--default);
+}
+
+/* Work-type identity: generative work is purple, automated work is teal — the
+   same pair that marks the work class in chips and in the definitions legend. */
+.aisf-share-bar-gen {
+  background: var(--pf-t--global--color--nonstatus--purple--default);
+}
+
+.aisf-share-bar-auto {
+  background: var(--pf-t--global--color--nonstatus--teal--default);
+}
+
+.aisf-work-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--xs);
+  padding: 0 var(--pf-t--global--spacer--sm);
+  border-radius: 999px;
+  font-size: var(--pf-t--global--font--size--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  white-space: nowrap;
+}
+
+.aisf-work-chip-gen {
+  color: var(--pf-t--global--color--nonstatus--purple--default);
+  background: color-mix(in srgb, var(--pf-t--global--color--nonstatus--purple--default) 12%, transparent);
+}
+
+.aisf-work-chip-auto {
+  color: var(--pf-t--global--color--nonstatus--teal--default);
+  background: color-mix(in srgb, var(--pf-t--global--color--nonstatus--teal--default) 12%, transparent);
+}
+
+/* Lean time semantics: processing is value-add time (green), queue time is
+   waiting waste (amber); refused and stopped counts stay danger. */
+.aisf-time-processing {
+  color: var(--pf-t--global--color--status--success--default);
+}
+
+.aisf-time-queue {
+  color: var(--pf-t--global--color--status--warning--default);
+}
+
+.aisf-count-danger {
+  color: var(--pf-t--global--color--status--danger--default);
 }
 
 .aisf-failure-list {
@@ -232,8 +284,38 @@
   font-size: var(--pf-t--global--font--size--sm);
 }
 
+/* The expanded row of a flow: a compact auto-fit grid of term-over-value
+   fields. Every value is one line with an ellipsis and the full text in the
+   title, so the expanded cell can never stretch the table's columns. */
 .aisf-flow-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--lg);
   margin-block-start: var(--pf-t--global--spacer--md);
+}
+
+.aisf-detail-item {
+  min-width: 0;
+}
+
+.aisf-detail-item dd {
+  margin: 0;
+}
+
+.aisf-detail-term {
+  font-size: var(--pf-t--global--font--size--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.aisf-detail-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aisf-detail-wide {
+  grid-column: 1 / -1;
 }
 
 .aisf-milestone-list {
@@ -241,11 +323,76 @@
   gap: var(--pf-t--global--spacer--xs);
   padding-inline-start: var(--pf-t--global--spacer--lg);
   margin: 0;
+  font-size: var(--pf-t--global--font--size--sm);
+}
+
+.aisf-milestone-list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .aisf-defs {
   display: grid;
   gap: var(--pf-t--global--spacer--sm);
+}
+
+/* The visual half of the definitions card: grouped swatch legend above the
+   fine-print ExpandableSection (.aisf-defs keeps the detailed text). */
+.aisf-defs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--pf-t--global--spacer--lg);
+  align-items: start;
+}
+
+.aisf-defs-group h3 {
+  margin: 0 0 var(--pf-t--global--spacer--sm);
+  font-size: var(--pf-t--global--font--size--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  color: var(--pf-t--global--text--color--subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-block-end: var(--pf-t--global--spacer--xs);
+  border-block-end: 1px solid var(--pf-t--global--border--color--default);
+}
+
+.aisf-defs-group ul {
+  display: grid;
+  gap: var(--pf-t--global--spacer--xs);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.aisf-defs-group li {
+  display: flex;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--sm);
+  min-width: 0;
+}
+
+.aisf-defs-group li > span:last-child {
+  overflow-wrap: anywhere;
+}
+
+.aisf-defs-swatch {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: var(--pf-t--global--border--radius--small);
+}
+
+.aisf-defs-swatch-processing {
+  background: var(--pf-t--global--color--status--success--default);
+}
+
+.aisf-defs-swatch-queue {
+  background: var(--pf-t--global--color--status--warning--default);
+}
+
+.aisf-defs-details {
+  margin-block-start: var(--pf-t--global--spacer--lg);
 }
 
 /* Per-flow drill-down (#/flow/<owner>/<repo>/<n>): the PatternFly port of the
@@ -389,7 +536,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.aisf-step-gap,
+/* The gap between timed milestones is elapsed wait: waste, in amber. */
+.aisf-step-gap {
+  color: var(--pf-t--global--color--status--warning--default);
+  font-variant-numeric: tabular-nums;
+}
+
 .aisf-step-attempt,
 .aisf-step-trace {
   color: var(--pf-t--global--text--color--subtle);
@@ -497,6 +649,23 @@
 
 .aisf-stat-value {
   font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+/* The DORA tiles ride inside the factory-summary card: a divided group with a
+   quiet subtitle instead of a second sparse card. */
+.aisf-tiles-group {
+  margin-block-start: var(--pf-t--global--spacer--lg);
+  padding-block-start: var(--pf-t--global--spacer--lg);
+  border-block-start: 1px solid var(--pf-t--global--border--color--default);
+}
+
+.aisf-tiles-subtitle {
+  margin: 0 0 var(--pf-t--global--spacer--md);
+  font-size: var(--pf-t--global--font--size--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+  color: var(--pf-t--global--text--color--subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .aisf-outcomes {

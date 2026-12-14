@@ -9,7 +9,7 @@ import {
   PanelMain,
   PanelMainBody
 } from '@patternfly/react-core';
-import { useRef, useState, type JSX, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type JSX, type ReactNode } from 'react';
 import { useFactoryFlow } from '../../api/useFactoryFlow';
 import { dur, pad, stamp } from '../../format';
 import type { Translate } from '../../i18n';
@@ -90,14 +90,20 @@ function IssueLink({ lane, t }: { lane: Lane; t: Translate }): JSX.Element {
 }
 
 // One short line under the issue number: where the work is or why it ended
-// (legacy laneSummary).
-function laneSummary(lane: Lane, nowMs: number, t: Translate): string {
-  if (lane.classification === 'delivered') return t('sum.merged', { d: dur(lane.deliveryMs) });
-  if (lane.final) return `${stageName(t, lane.final.stage)} · ${lane.final.diagnostic || t(`outcome.${lane.final.outcome}`)}`;
+// (legacy laneSummary). The duration carries the console's time semantics:
+// amber while the lane sits in queue (waste), green while a stage is
+// processing (value).
+function LaneSummary({ lane, nowMs, t }: { lane: Lane; nowMs: number; t: Translate }): JSX.Element {
+  if (lane.classification === 'delivered') return <>{t('sum.merged', { d: dur(lane.deliveryMs) })}</>;
+  if (lane.final) return <>{stageName(t, lane.final.stage) + ` · ${lane.final.diagnostic || t(`outcome.${lane.final.outcome}`)}`}</>;
   const s = lane.currentSpan;
-  if (s && s.outcome === 'waiting') return `${t('queued.for', { stage: stageName(t, s.stage) })} · ${dur(nowMs - s.queuedMs)}`;
-  if (s) return `${stageVerb(t, s.stage)} · ${dur(nowMs - (s.startMs || s.queuedMs))}`;
-  return t('sum.planned');
+  if (s && s.outcome === 'waiting') {
+    return <>{t('queued.for', { stage: stageName(t, s.stage) }) + ' · '}<span className="tlc-dur-wait">{dur(nowMs - s.queuedMs)}</span></>;
+  }
+  if (s) {
+    return <>{stageVerb(t, s.stage) + ' · '}<span className="tlc-dur-run">{dur(nowMs - (s.startMs || s.queuedMs))}</span></>;
+  }
+  return <>{t('sum.planned')}</>;
 }
 
 interface BreakdownPart {
@@ -151,7 +157,7 @@ function StageBreakdown({ lane, t, theme }: { lane: Lane; t: Translate; theme: '
           </span>
         ))}
       </div>
-      <div className="tlc-bd-note">
+      <div className={`tlc-bd-note ${top.wait ? 'tlc-dur-wait' : 'tlc-dur-run'}`}>
         {t('bd.bottleneck', {
           what: top.wait ? t('bd.waitfor', { stage: stageName(t, top.stage) }) : stageName(t, top.stage),
           d: dur(top.ms),
@@ -236,10 +242,16 @@ function LaneWorkSplit({ split, t }: { split: WorkSplit; t: Translate }): JSX.El
   );
 }
 
+// Duration text takes the time-semantic color: a queue wait is waste (amber),
+// processing is value (green). Only the duration span is colored — the row's
+// outcome styling stays as is.
 function EventRow({ event, t }: { event: TimedFlowEvent; t: Translate }): JSX.Element {
-  const details: string[] = [];
-  if (event.durationMs) details.push(t('panel.duration', { d: dur(event.durationMs) }));
-  if (event.latencyMs) details.push(t('panel.lat', { d: dur(event.latencyMs) }));
+  const details: ReactNode[] = [];
+  if (event.durationMs) {
+    const waiting = event.kind === 'waiting';
+    details.push(<span key="dur" className={waiting ? 'tlc-dur-wait' : 'tlc-dur-run'}>{t('panel.duration', { d: dur(event.durationMs) })}</span>);
+  }
+  if (event.latencyMs) details.push(<span key="lat" className="tlc-dur-run">{t('panel.lat', { d: dur(event.latencyMs) })}</span>);
   for (const k in event.attributes || {}) details.push(formatAttribute(k, event.attributes![k]));
   details.push(event.component);
   return (
@@ -249,7 +261,7 @@ function EventRow({ event, t }: { event: TimedFlowEvent; t: Translate }): JSX.El
       <span>
         <WorkGlyph event={event} t={t} />{' '}
         {stageName(t, event.stage) + (event.step ? ` · ${event.step}` : '') + ` — ${kindLabel(t, event.kind)}` + (event.diagnostic ? ` (${event.diagnostic})` : '')}
-        {' '}<span className="tlc-ev-detail">{details.join(' · ')}</span>
+        {' '}<span className="tlc-ev-detail">{details.map((d, i) => <Fragment key={i}>{i ? ' · ' : ''}{d}</Fragment>)}</span>
       </span>
     </>
   );
@@ -339,8 +351,11 @@ function EventList({ lane, workFilter, t }: { lane: Lane; workFilter: WorkClass 
         if (row.calls) {
           const calls = row.calls;
           const lat = calls.map((c) => c.latencyMs).filter((v): v is number => !!v);
-          const details = [t('panel.until', { t: clockMs(calls[calls.length - 1].t, true) })];
-          if (lat.length) details.push(t('panel.latency', { p50: dur(median(lat)), max: dur(Math.max(...lat)) }));
+          const details: ReactNode[] = [t('panel.until', { t: clockMs(calls[calls.length - 1].t, true) })];
+          // Model-call latency is processing time: the value color.
+          if (lat.length) {
+            details.push(<span key="lat" className="tlc-dur-run">{t('panel.latency', { p50: dur(median(lat)), max: dur(Math.max(...lat)) })}</span>);
+          }
           details.push(e.component);
           return (
             <li key={row.key} {...focus}>
@@ -349,7 +364,7 @@ function EventList({ lane, workFilter, t }: { lane: Lane; workFilter: WorkClass 
               <span>
                 <WorkGlyph event={e} t={t} />{' '}
                 {t('panel.calls', { stage: stageName(t, e.stage), n: calls.length, kind: kindLabel(t, 'progressed') })}
-                {' '}<span className="tlc-ev-detail">{details.join(' · ')}</span>
+                {' '}<span className="tlc-ev-detail">{details.map((d, i) => <Fragment key={i}>{i ? ' · ' : ''}{d}</Fragment>)}</span>
               </span>
             </li>
           );
@@ -408,7 +423,7 @@ export function LaneDetailPanel(props: {
             {/* Keyed so a lane switch remounts the read instead of showing the
                 previous lane's flow while the next poll lands. */}
             {route ? <LaneProgress key={lane.key} laneKey={lane.key} t={t} /> : null}
-            <MetaItem term={t('panel.now')}>{laneSummary(lane, nowMs, t)}</MetaItem>
+            <MetaItem term={t('panel.now')}><LaneSummary lane={lane} nowMs={nowMs} t={t} /></MetaItem>
             <MetaItem term={t('panel.attempts')}>{String(Math.max(lane.attempts, 1))}</MetaItem>
             {lane.deliveryMs !== null ? <MetaItem term={t('panel.ttd')}>{dur(lane.deliveryMs)}</MetaItem> : null}
             <MetaItem term={t('panel.events')}>{String(lane.events.length)}</MetaItem>

@@ -2,10 +2,6 @@ import {
   Card,
   CardBody,
   CardTitle,
-  DescriptionList,
-  DescriptionListDescription,
-  DescriptionListGroup,
-  DescriptionListTerm,
   Label
 } from '@patternfly/react-core';
 import { CollapseColumn, ExpandableRowContent, Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
@@ -64,50 +60,71 @@ function metaText(flow: FactoryFlow, t: Translate): string {
   return `${flow.repaired ? `${t('fx.repaired')} · ` : ''}${(flow.attempts || 1) === 1 ? t('fx.attempts.one') : t('fx.attempts', { n: flow.attempts })}`;
 }
 
-function DetailRow({ term, children }: { term: string; children: ReactNode }) {
+// One field of the expanded row: a small term over a single-line value. The
+// value ellipsizes instead of wrapping and keeps its full text in the title.
+function DetailField({ term, title, children }: { term: string; title?: string; children: ReactNode }) {
   return (
-    <DescriptionListGroup>
-      <DescriptionListTerm>{term}</DescriptionListTerm>
-      <DescriptionListDescription>{children}</DescriptionListDescription>
-    </DescriptionListGroup>
+    <div className="aisf-detail-item">
+      <dt className="aisf-detail-term">{term}</dt>
+      <dd className="aisf-detail-value" title={title}>{children}</dd>
+    </div>
   );
 }
 
-function FlowDetail({ flow, t }: { flow: FactoryFlow; t: Translate }) {
+export function FlowDetail({ flow, t }: { flow: FactoryFlow; t: Translate }) {
   const event = flow.decided;
   const route = laneRoute(flow.lane);
+  const pathText = (flow.path || []).map((station) => stationLabel(station, t)).join(' → ') || '–';
+  const decidedText = `${stamp(event.time)} · ${[event.stage, event.step, event.kind, event.diagnostic].filter(Boolean).join(' / ')}`
+    + (event.attempt ? ` · ${t('fx.attempt', { n: event.attempt })}` : '');
+  const spanText = `${stamp(flow.first)} – ${stamp(flow.last)}`;
+  const milestones = (flow.milestones || []).filter((milestone) => milestone.state !== 'not-configured');
   return (
-    <DescriptionList isCompact isHorizontal className="aisf-flow-detail">
-      <DetailRow term={t('fx.d.lane')}>{flow.lane}</DetailRow>
-      <DetailRow term={t('fx.d.path')}>{(flow.path || []).map((station) => stationLabel(station, t)).join(' → ') || '–'}</DetailRow>
+    <dl className="aisf-flow-detail">
+      <DetailField term={t('fx.d.lane')} title={flow.lane}>{flow.lane}</DetailField>
+      <DetailField term={t('fx.d.path')} title={pathText}>{pathText}</DetailField>
       {route && (
-        <DetailRow term={t('fx.d.progress')}>
+        <DetailField term={t('fx.d.drilldown')}>
           <a href={route}>{t('flow.open')}</a>
-        </DetailRow>
+        </DetailField>
+      )}
+      {flow.leadTimeMs !== undefined && flow.leadTimeMs !== null && (
+        <DetailField term={t('fx.col.lead')} title={t('fx.leadof', { d: dur(flow.leadTimeMs) })}>
+          {t('fx.leadof', { d: dur(flow.leadTimeMs) })}
+        </DetailField>
       )}
       {flow.outcome === 'failed' && (
-        <DetailRow term={t('fx.d.origin')}>{stationLabel(flow.station, t)} · {causeLabel(flow.cause, t)}</DetailRow>
+        <DetailField term={t('fx.d.origin')} title={`${stationLabel(flow.station, t)} · ${causeLabel(flow.cause, t)}`}>
+          {stationLabel(flow.station, t)} · {causeLabel(flow.cause, t)}
+        </DetailField>
       )}
       {flow.trigger && (
-        <DetailRow term={t('fx.d.trigger')}>{stationLabel(flow.trigger.station, t)} · {causeLabel(flow.trigger.cause, t)}</DetailRow>
+        <DetailField term={t('fx.d.trigger')} title={`${stationLabel(flow.trigger.station, t)} · ${causeLabel(flow.trigger.cause, t)}`}>
+          {stationLabel(flow.trigger.station, t)} · {causeLabel(flow.trigger.cause, t)}
+        </DetailField>
       )}
-      {flow.repairOrigins?.length ? <DetailRow term={t('fx.d.repairs')}>{flow.repairOrigins.join(', ')}</DetailRow> : null}
-      {flow.interruptions ? <DetailRow term={t('fx.d.interruptions')}>{flow.interruptions}</DetailRow> : null}
-      {flow.milestones?.some((milestone) => milestone.state !== 'not-configured') ? (
-        <DetailRow term={t('fx.col.progress')}>
-          <ul className="aisf-milestone-list">
-            {flow.milestones.filter((milestone) => milestone.state !== 'not-configured').map((milestone) => (
-              <li key={`${milestone.module || ''}:${milestone.name}`}>{describeMilestone(milestone, t, stamp)}</li>
-            ))}
-          </ul>
-        </DetailRow>
+      {flow.repairOrigins?.length ? (
+        <DetailField term={t('fx.d.repairs')} title={flow.repairOrigins.join(', ')}>{flow.repairOrigins.join(', ')}</DetailField>
       ) : null}
-      <DetailRow term={flow.outcome === 'in-progress' ? t('fx.d.last') : t('fx.d.decided')}>
-        {stamp(event.time)} · {[event.stage, event.step, event.kind, event.diagnostic].filter(Boolean).join(' / ')}
-        {event.attempt ? ` · ${t('fx.attempt', { n: event.attempt })}` : ''}
-      </DetailRow>
-      <DetailRow term={t('fx.d.span')}>{stamp(flow.first)} – {stamp(flow.last)}</DetailRow>
-    </DescriptionList>
+      {flow.interruptions ? <DetailField term={t('fx.d.interruptions')}>{flow.interruptions}</DetailField> : null}
+      <DetailField term={flow.outcome === 'in-progress' ? t('fx.d.last') : t('fx.d.decided')} title={decidedText}>
+        {decidedText}
+      </DetailField>
+      <DetailField term={t('fx.d.span')} title={spanText}>{spanText}</DetailField>
+      {milestones.length > 0 && (
+        <div className="aisf-detail-item aisf-detail-wide">
+          <dt className="aisf-detail-term">{t('fx.col.progress')}</dt>
+          <dd>
+            <ul className="aisf-milestone-list">
+              {milestones.map((milestone) => {
+                const text = describeMilestone(milestone, t, stamp);
+                return <li key={`${milestone.module || ''}:${milestone.name}`} title={text}>{text}</li>;
+              })}
+            </ul>
+          </dd>
+        </div>
+      )}
+    </dl>
   );
 }
 
