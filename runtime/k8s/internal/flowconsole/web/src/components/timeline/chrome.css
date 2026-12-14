@@ -340,10 +340,35 @@
 
 .tlc-feed-filters {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+  gap: var(--pf-t--global--spacer--md);
   margin-block-end: var(--pf-t--global--spacer--sm);
+}
+
+/* PatternFly form controls render a .pf-v6-c-form-control wrapper at
+   width: 100%, which would force the filter row to stack vertically; cap
+   the wrappers so search, kind select and the every-event checkbox share
+   one compact line. */
+.tlc-feed-filters > .pf-v6-c-form-control:has(input[type='search']) {
+  flex: 1 1 12rem;
+  max-width: 20rem;
+  min-width: 8rem;
+}
+
+.tlc-feed-filters > .pf-v6-c-form-control:has(select) {
+  flex: none;
+  width: auto;
+}
+
+.tlc-feed-filters select {
+  width: auto;
+  max-width: 12rem;
+}
+
+.tlc-feed-filters .pf-v6-c-check {
+  flex: none;
+  white-space: nowrap;
 }
 
 .tlc-feed-list {
@@ -356,10 +381,27 @@
 
 .tlc-feed-list li {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: 4.2rem 1fr;
   column-gap: var(--pf-t--global--spacer--sm);
   padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
   border-inline-start: 0.2rem solid transparent;
+  border-block-end: 1px solid var(--pf-t--global--border--color--default);
+  line-height: 1.35;
+}
+
+.tlc-feed-list li:last-child {
+  border-block-end: 0;
+}
+
+.tlc-feed-list li:hover {
+  background: var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 8%));
+}
+
+.tlc-feed-list .tlc-ev-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+  padding-block-start: 1px;
 }
 
 .tlc-feed-list li.tlc-problem {
