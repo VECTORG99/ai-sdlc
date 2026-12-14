@@ -139,8 +139,8 @@ export function FlowList({ flows, totalFlows, t }: FlowListProps) {
                 <Th>{t('fx.col.flow')}</Th>
                 <Th>{t('fx.col.state')}</Th>
                 <Th width={30}>{t('fx.col.detail')}</Th>
-                <Th>{t('fx.col.attempts')}</Th>
-                <Th>{t('fx.col.lead')}</Th>
+                <Th modifier="wrap">{t('fx.col.attempts')}</Th>
+                <Th modifier="wrap">{t('fx.col.lead')}</Th>
                 <Th width={30}>{t('fx.col.progress')}</Th>
               </Tr>
             </Thead>

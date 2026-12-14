@@ -291,6 +291,63 @@ describe('LaneDetailPanel', () => {
     const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
     expect(html).toContain('Work item');
     expect(html).not.toContain('github.com');
+    expect(html).not.toContain('#/flow/');
+  });
+
+  it('links the per-flow drill-down from the header', () => {
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
+    expect(html).toContain('href="#/flow/org/one/1"');
+    expect(html).toContain('Open the flow view');
+  });
+
+  it('renders the lane work split when the work document covers the lane', () => {
+    const work: WorkDocument = {
+      version: 'ai-sdlc.flow-work/v1',
+      overall: { modelCalls: 12, generativeMs: 600, automatedSteps: 31, automatedMs: 400, toolRuns: 2, activeMs: 1000 },
+      lanes: {
+        'org/one#1': { modelCalls: 2, generativeMs: 8000, automatedSteps: 4, automatedMs: 2000, toolRuns: 1, activeMs: 10000 }
+      }
+    };
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} work={work} onClose={() => {}} t={en} theme="dark" />);
+    expect(html).toContain('tlc-panelwork-bar');
+    expect(html).toContain('flex-grow:8000');
+    expect(html).toContain('flex-grow:2000');
+    expect(html).toContain('2 model calls, 8.0 s · 4 automated steps, 2.0 s incl. 1 Tekton build');
+    expect(html).toContain('generative: model calls');
+  });
+
+  it('omits the work split when the work document has no entry for the lane', () => {
+    const work: WorkDocument = {
+      version: 'ai-sdlc.flow-work/v1',
+      overall: { modelCalls: 12, generativeMs: 600, automatedSteps: 31, automatedMs: 400, toolRuns: 2, activeMs: 1000 },
+      lanes: {}
+    };
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} work={work} onClose={() => {}} t={en} theme="dark" />);
+    expect(html).not.toContain('tlc-panelwork');
+  });
+
+  it('filters the event list by the work filter', () => {
+    const generative = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} workFilter="generative" onClose={() => {}} t={en} theme="dark" />);
+    expect(generative).toContain('generate · 2 model calls — progressed');
+    expect(generative).not.toContain('merge · verdict');
+    const automated = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} workFilter="automated" onClose={() => {}} t={en} theme="dark" />);
+    expect(automated).toContain('merge · verdict — completed');
+    expect(automated).not.toContain('model calls');
+  });
+
+  it('shows the no-events notice when the work filter hides the whole lane', () => {
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={blockedLane(7)} nowMs={NOW} workFilter="generative" onClose={() => {}} t={en} theme="dark" />);
+    expect(html).toContain('No generative (AI agent) events');
+  });
+
+  it('makes event rows focusable with a single tabbable row', () => {
+    const html = renderToStaticMarkup(<LaneDetailPanel lane={lane} nowMs={NOW} onClose={() => {}} t={en} theme="dark" />);
+    // Nine event rows (the two model calls collapse into one) take data-ev;
+    // the attempt-group headers do not. Exactly one row is in the tab order.
+    expect(html.match(/data-ev=/g)).toHaveLength(9);
+    expect(html.match(/tabindex="0"/g)).toHaveLength(1);
+    expect(html.match(/tabindex="-1"/g)).toHaveLength(8);
+    expect(html.match(/<li class="tlc-group"/g)).toHaveLength(2);
   });
 });
 

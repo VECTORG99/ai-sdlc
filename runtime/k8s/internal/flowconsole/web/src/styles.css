@@ -173,6 +173,13 @@
 
 .aisf-flow-name {
   font-weight: var(--pf-t--global--font--weight--body--bold);
+  /* Long work-item lane names (no issue number) ellipsis instead of breaking
+     the table layout; the full lane key stays in the title tooltip. */
+  display: inline-block;
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 
 .aisf-progress-block {

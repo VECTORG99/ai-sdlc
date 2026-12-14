@@ -205,7 +205,7 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
         <LiveFeedPanel elements={elements} t={t} theme={theme} workFilter={filter.work} onClose={() => setFeedOpen(false)} onOpenLane={openLaneFromFeed} />
       ) : null}
       {openLane ? (
-        <LaneDetailPanel lane={openLane} nowMs={nowMs} onClose={() => setOpenKey(null)} t={t} theme={theme} />
+        <LaneDetailPanel lane={openLane} nowMs={nowMs} work={work} workFilter={filter.work} onClose={() => setOpenKey(null)} t={t} theme={theme} />
       ) : null}
     </PageSection>
   );

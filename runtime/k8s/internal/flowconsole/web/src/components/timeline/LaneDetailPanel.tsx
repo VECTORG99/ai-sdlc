@@ -9,21 +9,33 @@ import {
   PanelMain,
   PanelMainBody
 } from '@patternfly/react-core';
-import type { JSX, ReactNode } from 'react';
-import { dur, pad } from '../../format';
+import { useRef, useState, type JSX, type ReactNode } from 'react';
+import { useFactoryFlow } from '../../api/useFactoryFlow';
+import { dur, pad, stamp } from '../../format';
 import type { Translate } from '../../i18n';
-import type { FlowEvent } from '../../types';
+import type { FlowEvent, WorkDocument, WorkSplit } from '../../types';
+import {
+  describeMilestone,
+  laneRoute,
+  progressBadge,
+  progressSummary,
+  stateOf
+} from '../../utils/factory';
 import {
   INSTANT_STAGES,
   stageColors,
   STAGE_INITIAL,
+  workMatches,
   workOf,
   type Lane,
   type LaneSpan,
-  type TimedFlowEvent
+  type TimedFlowEvent,
+  type WorkClass
 } from '../../utils/timeline';
+import { workSentence } from './WorkStrip';
 
 const WORK_GLYPH: Record<string, string> = { generative: '✦', automated: '⚙' };
+const WORK_CLASSES = ['generative', 'automated'] as const;
 // Issue links are built only from the validated repository pattern and the
 // integer issue number, never from other event data (legacy issueLink).
 const REPOSITORY = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/;
@@ -151,6 +163,79 @@ function StageBreakdown({ lane, t, theme }: { lane: Lane; t: Translate; theme: '
   );
 }
 
+/** The lane's milestone progress as a compact segmented bar (legacy
+ * PROGRESS.bar): one segment per configured milestone coloured by state, the
+ * flow's one-line reading as the bar's accessible label and each milestone's
+ * own description as its tooltip. Nothing renders while the lane read is in
+ * flight or when the console retains no flow of this lane. */
+function LaneProgress({ laneKey, t }: { laneKey: string; t: Translate }): JSX.Element | null {
+  const { doc } = useFactoryFlow(laneKey);
+  const flow = doc?.flow;
+  if (!flow?.progress) return null;
+  const summary = progressSummary(flow, t);
+  const badge = progressBadge(flow, t);
+  const milestones = (flow.milestones || []).filter((m) => stateOf(m) !== 'not-configured');
+  return (
+    <span className="tlc-panelpg">
+      <span
+        className="tlc-pg-bar"
+        role="img"
+        aria-label={t('pg.aria', { s: summary })}
+        title={summary + (badge ? ` · ${badge}` : '')}
+      >
+        {milestones.map((m, i) => (
+          <span
+            key={`${m.module || ''}:${m.name}:${i}`}
+            className={`tlc-pg-seg tlc-pg-${stateOf(m)}`}
+            title={describeMilestone(m, t, stamp)}
+          />
+        ))}
+      </span>
+      <span>{summary}</span>
+    </span>
+  );
+}
+
+/** The lane's generative vs automated split (legacy splitBar + workSentence):
+ * a small two-part bar proportional to working time, the same glyph legend as
+ * the work strip and the one-line sentence. */
+function LaneWorkSplit({ split, t }: { split: WorkSplit; t: Translate }): JSX.Element {
+  const total = split.generativeMs + split.automatedMs;
+  const share = total > 0 ? Math.round((split.generativeMs / total) * 100) : 0;
+  const sentence = workSentence(split, t);
+  return (
+    <span className="tlc-panelwork">
+      <span
+        className="tlc-work-bar tlc-panelwork-bar"
+        role="img"
+        aria-label={t('work.aria', { g: share, a: total > 0 ? 100 - share : 0, sentence })}
+      >
+        {WORK_CLASSES.map((workClass) => {
+          const ms = workClass === 'generative' ? split.generativeMs : split.automatedMs;
+          if (ms <= 0) return null;
+          return (
+            <span
+              key={workClass}
+              className={`tlc-work-seg tlc-work-${workClass}`}
+              style={{ flexGrow: ms }}
+              title={`${t(`work.${workClass}`)} · ${dur(ms)}`}
+            />
+          );
+        })}
+      </span>
+      <span className="tlc-panelwork-key">
+        {WORK_CLASSES.map((workClass) => (
+          <span key={workClass}>
+            <span className={`tlc-work-glyph-${workClass}`} aria-hidden="true">{WORK_GLYPH[workClass]}</span>
+            {' '}{t(`work.key.${workClass}`)}
+          </span>
+        ))}
+      </span>
+      <span className="tlc-ev-detail">{sentence}</span>
+    </span>
+  );
+}
+
 function EventRow({ event, t }: { event: TimedFlowEvent; t: Translate }): JSX.Element {
   const details: string[] = [];
   if (event.durationMs) details.push(t('panel.duration', { d: dur(event.durationMs) }));
@@ -164,7 +249,7 @@ function EventRow({ event, t }: { event: TimedFlowEvent; t: Translate }): JSX.El
       <span>
         <WorkGlyph event={event} t={t} />{' '}
         {stageName(t, event.stage) + (event.step ? ` · ${event.step}` : '') + ` — ${kindLabel(t, event.kind)}` + (event.diagnostic ? ` (${event.diagnostic})` : '')}
-        <span className="tlc-ev-detail">{details.join(' · ')}</span>
+        {' '}<span className="tlc-ev-detail">{details.join(' · ')}</span>
       </span>
     </>
   );
@@ -177,18 +262,34 @@ function median(values: number[]): number | null {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
 
+// One row of the event list: an attempt-group header, a single event or a
+// collapsed run of consecutive model calls (kept as the calls' events).
+interface EventRowData {
+  key: string;
+  header?: string;
+  event?: TimedFlowEvent;
+  calls?: TimedFlowEvent[];
+}
+
 /** The ordered event list of a lane (legacy renderPanel): grouped by attempt,
- * consecutive successful model calls of one stage collapse into one row. */
-function EventList({ lane, t }: { lane: Lane; t: Translate }): JSX.Element {
-  const events = lane.events;
-  const rows: ReactNode[] = [];
+ * consecutive successful model calls of one stage collapse into one row. The
+ * console's work filter constrains the rows; event rows are focusable for
+ * keyboard reading (roving tabindex, arrows/Home/End move between rows). */
+function EventList({ lane, workFilter, t }: { lane: Lane; workFilter: WorkClass | 'all'; t: Translate }): JSX.Element {
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const events = lane.events.filter((e) => workMatches(workFilter, e));
+  const rows: EventRowData[] = [];
   let group = '';
+  if (!events.length && lane.events.length) {
+    rows.push({ key: 'nowork', header: t('panel.nowork', { work: t(`work.${workFilter}`) }) });
+  }
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
     const g = e.attempt ? t('panel.attempt', { n: e.attempt }) : t('panel.pre');
     if (g !== group) {
       group = g;
-      rows.push(<li key={`group-${g}`} className="tlc-group">{g}</li>);
+      rows.push({ key: `group-${g}`, header: g });
     }
     // Consecutive successful model calls of one stage collapse into one row.
     let j = i;
@@ -196,28 +297,71 @@ function EventList({ lane, t }: { lane: Lane; t: Translate }): JSX.Element {
       !!o && o.kind === 'progressed' && o.step === 'model-call' && o.stage === e.stage && o.attempt === e.attempt;
     while (isCall(e) && isCall(events[j + 1])) j++;
     if (j > i) {
-      const calls = events.slice(i, j + 1);
-      const lat = calls.map((c) => c.latencyMs).filter((v): v is number => !!v);
-      const details = [t('panel.until', { t: clockMs(events[j].t, true) })];
-      if (lat.length) details.push(t('panel.latency', { p50: dur(median(lat)), max: dur(Math.max(...lat)) }));
-      details.push(e.component);
-      rows.push(
-        <li key={e.id}>
-          <span className="tlc-ev-time" title={utc(e.t)}>{clockMs(e.t, true)}</span>
-          <span className="tlc-ev-dot" data-kind={e.kind} aria-hidden="true" />
-          <span>
-            <WorkGlyph event={e} t={t} />{' '}
-            {t('panel.calls', { stage: stageName(t, e.stage), n: calls.length, kind: kindLabel(t, 'progressed') })}
-            <span className="tlc-ev-detail">{details.join(' · ')}</span>
-          </span>
-        </li>
-      );
+      rows.push({ key: e.id, event: e, calls: events.slice(i, j + 1) });
       i = j;
     } else {
-      rows.push(<li key={e.id}><EventRow event={e} t={t} /></li>);
+      rows.push({ key: e.id, event: e });
     }
   }
-  return <ol className="tlc-events">{rows}</ol>;
+
+  // Roving tabindex: one event row is in the tab order; a focused key that
+  // left the list (lane switch, filter change) falls back to the first row.
+  const keys = rows.filter((r) => r.event).map((r) => r.key);
+  const effective = focusedKey && keys.includes(focusedKey) ? focusedKey : keys[0];
+
+  // Arrows, Home and End move between event rows, skipping the attempt-group
+  // headers (legacy #panel-events keydown).
+  const onKeyDown = (ev: React.KeyboardEvent<HTMLOListElement>) => {
+    const target = ev.target as HTMLElement;
+    const li = target.closest ? target.closest('li[data-ev]') : null;
+    if (!li) return;
+    const items = Array.from(listRef.current?.querySelectorAll('li[data-ev]') ?? []);
+    const at = items.indexOf(li);
+    const moves: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 };
+    const to = moves[ev.key];
+    if (to === undefined) return;
+    ev.preventDefault();
+    (items[Math.max(0, Math.min(items.length - 1, to))] as HTMLElement | undefined)?.focus();
+  };
+
+  return (
+    <ol className="tlc-events" ref={listRef} onKeyDown={onKeyDown}>
+      {rows.map((row) => {
+        if (row.header !== undefined) {
+          return <li key={row.key} className="tlc-group">{row.header}</li>;
+        }
+        const e = row.event!;
+        const focus = {
+          'data-ev': row.key,
+          tabIndex: row.key === effective ? 0 : -1,
+          onFocus: () => setFocusedKey(row.key)
+        };
+        if (row.calls) {
+          const calls = row.calls;
+          const lat = calls.map((c) => c.latencyMs).filter((v): v is number => !!v);
+          const details = [t('panel.until', { t: clockMs(calls[calls.length - 1].t, true) })];
+          if (lat.length) details.push(t('panel.latency', { p50: dur(median(lat)), max: dur(Math.max(...lat)) }));
+          details.push(e.component);
+          return (
+            <li key={row.key} {...focus}>
+              <span className="tlc-ev-time" title={utc(e.t)}>{clockMs(e.t, true)}</span>
+              <span className="tlc-ev-dot" data-kind={e.kind} aria-hidden="true" />
+              <span>
+                <WorkGlyph event={e} t={t} />{' '}
+                {t('panel.calls', { stage: stageName(t, e.stage), n: calls.length, kind: kindLabel(t, 'progressed') })}
+                {' '}<span className="tlc-ev-detail">{details.join(' · ')}</span>
+              </span>
+            </li>
+          );
+        }
+        return (
+          <li key={row.key} {...focus}>
+            <EventRow event={e} t={t} />
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
 function MetaItem({ term, children }: { term: string; children: ReactNode }): JSX.Element {
@@ -229,21 +373,30 @@ function MetaItem({ term, children }: { term: string; children: ReactNode }): JS
   );
 }
 
-/** The drill-down for one lane: issue link, meta facts, the per-stage time
- * breakdown of the latest attempt and the ordered event list. */
+/** The drill-down for one lane: issue link, the "open flow" link to the
+ * per-flow view, meta facts (incl. the lane's milestone progress and its
+ * generative/automated split), the per-stage time breakdown of the latest
+ * attempt and the ordered event list. */
 export function LaneDetailPanel(props: {
   lane: Lane;
   nowMs: number;
+  work?: WorkDocument | null;
+  workFilter?: WorkClass | 'all';
   onClose: () => void;
   t: Translate;
   theme: 'light' | 'dark';
 }): JSX.Element {
-  const { lane, nowMs, onClose, t, theme } = props;
+  const { lane, nowMs, work, workFilter = 'all', onClose, t, theme } = props;
+  const route = laneRoute(lane.key);
+  const laneWork = work?.lanes?.[lane.key];
   return (
     <Panel variant="bordered" className="tlc-detail">
       <PanelHeader>
         <div className="tlc-detail-head">
-          <h2><IssueLink lane={lane} t={t} /></h2>
+          <div className="tlc-detail-title">
+            <h2><IssueLink lane={lane} t={t} /></h2>
+            {route ? <a className="tlc-flow-open" href={route}>{t('flow.open')}</a> : null}
+          </div>
           <Button variant="plain" aria-label={t('panel.close')} onClick={onClose} data-control="detail-close">×</Button>
         </div>
       </PanelHeader>
@@ -252,13 +405,21 @@ export function LaneDetailPanel(props: {
           <DescriptionList isHorizontal isCompact>
             {lane.repository ? <MetaItem term={t('panel.repo')}>{lane.repository}</MetaItem> : null}
             <MetaItem term={t('panel.status')}>{t(`status.${lane.classification}`)}</MetaItem>
+            {/* Keyed so a lane switch remounts the read instead of showing the
+                previous lane's flow while the next poll lands. */}
+            {route ? <LaneProgress key={lane.key} laneKey={lane.key} t={t} /> : null}
             <MetaItem term={t('panel.now')}>{laneSummary(lane, nowMs, t)}</MetaItem>
             <MetaItem term={t('panel.attempts')}>{String(Math.max(lane.attempts, 1))}</MetaItem>
             {lane.deliveryMs !== null ? <MetaItem term={t('panel.ttd')}>{dur(lane.deliveryMs)}</MetaItem> : null}
             <MetaItem term={t('panel.events')}>{String(lane.events.length)}</MetaItem>
+            {laneWork ? (
+              <MetaItem term={t('panel.work')}>
+                <LaneWorkSplit split={laneWork} t={t} />
+              </MetaItem>
+            ) : null}
           </DescriptionList>
           <StageBreakdown lane={lane} t={t} theme={theme} />
-          <EventList lane={lane} t={t} />
+          <EventList lane={lane} workFilter={workFilter} t={t} />
         </PanelMainBody>
       </PanelMain>
     </Panel>
