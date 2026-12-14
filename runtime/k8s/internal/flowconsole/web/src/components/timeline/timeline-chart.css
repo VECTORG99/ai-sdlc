@@ -79,7 +79,11 @@
   letter-spacing: 0.5px;
   border-right: 1px solid var(--tlc-line);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
   justify-content: center;
 }
 .tlc-tz {

@@ -114,7 +114,22 @@ export function FilterBar(props: {
         </FormSelect>
       </label>
       </div>
-      <div className="tlc-filterbar-cluster tlc-filterbar-view">
+    </div>
+  );
+}
+
+/** The view controls of the timeline: range presets and the follow-now
+ * toggle. Rendered apart from the filtering cluster — the page places them
+ * at the right end of the work-now strip. */
+export function RangeFollowControls(props: {
+  value: TimelineFilter;
+  onChange: (next: TimelineFilter) => void;
+  t: Translate;
+}): JSX.Element {
+  const { value, onChange, t } = props;
+  const update = (patch: Partial<TimelineFilter>) => onChange({ ...value, ...patch });
+  return (
+    <div className="tlc-filterbar-cluster tlc-filterbar-view">
       <ToggleGroup aria-label={t('range')} isCompact>
         {RANGE_OPTIONS.map((range) => (
           <ToggleGroupItem
@@ -137,7 +152,6 @@ export function FilterBar(props: {
       >
         {t('follow')}
       </Button>
-      </div>
     </div>
   );
 }

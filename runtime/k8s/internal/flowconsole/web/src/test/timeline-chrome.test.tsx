@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FilterBar, type TimelineFilter } from '../components/timeline/FilterBar';
+import { FilterBar, RangeFollowControls, type TimelineFilter } from '../components/timeline/FilterBar';
 import { FunnelNav } from '../components/timeline/FunnelNav';
 import { ProblemsList, ProblemsPanel } from '../components/timeline/ProblemsPanel';
 import { LaneDetailPanel, formatAttribute } from '../components/timeline/LaneDetailPanel';
@@ -123,10 +123,14 @@ describe('FilterBar', () => {
 
   it('renders every segment label and the work glyphs', () => {
     const html = renderToStaticMarkup(<FilterBar value={value} onChange={() => {}} t={en} />);
-    for (const text of ['All', 'In flight', 'Delivered', 'Failed', 'Blocked', '⚙', '✦', '1 h', '6 h', '24 h', 'Fit', 'Follow now']) {
+    for (const text of ['All', 'In flight', 'Delivered', 'Failed', 'Blocked', '⚙', '✦']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('#196 or repository');
+    const controls = renderToStaticMarkup(<RangeFollowControls value={value} onChange={() => {}} t={en} />);
+    for (const text of ['1 h', '6 h', '24 h', 'Fit', 'Follow now']) {
+      expect(controls).toContain(text);
+    }
   });
 
   it('emits a patched filter from each control', () => {
@@ -139,11 +143,6 @@ describe('FilterBar', () => {
     findProps('ToggleGroupItem', { 'data-control': 'work', 'data-option': 'generative' })!.onChange({} as any, true);
     expect(emitted.at(-1)).toEqual({ ...value, work: 'generative' });
 
-    findProps('ToggleGroupItem', { 'data-control': 'range', 'data-option': '6' })!.onChange({} as any, true);
-    expect(emitted.at(-1)?.range).toBe(6);
-    findProps('ToggleGroupItem', { 'data-control': 'range', 'data-option': 'fit' })!.onChange({} as any, true);
-    expect(emitted.at(-1)?.range).toBe('fit');
-
     findProps('FormSelect', { 'aria-label': 'Component' })!.onChange({} as any, 'verifier');
     expect(emitted.at(-1)?.component).toBe('verifier');
 
@@ -152,6 +151,17 @@ describe('FilterBar', () => {
 
     findProps('TextInput', { 'aria-label': 'Issue' })!.onChange({} as any, '#42');
     expect(emitted.at(-1)?.issueText).toBe('#42');
+
+  });
+
+  it('emits range and follow patches from the view controls', () => {
+    const emitted: TimelineFilter[] = [];
+    renderToStaticMarkup(<RangeFollowControls value={value} onChange={(next) => emitted.push(next)} t={en} />);
+
+    findProps('ToggleGroupItem', { 'data-control': 'range', 'data-option': '6' })!.onChange({} as any, true);
+    expect(emitted.at(-1)?.range).toBe(6);
+    findProps('ToggleGroupItem', { 'data-control': 'range', 'data-option': 'fit' })!.onChange({} as any, true);
+    expect(emitted.at(-1)?.range).toBe('fit');
 
     findProps('Button', { 'data-control': 'follow' })!.onClick({} as any);
     expect(emitted.at(-1)?.follow).toBe(false);

@@ -10,7 +10,7 @@ import { CubesIcon } from '@patternfly/react-icons';
 import { useEventStream } from '../api/useEventStream';
 import { fetchWork } from '../api/client';
 import { usePolledResource } from '../api/usePolledResource';
-import { FilterBar, type TimelineFilter } from '../components/timeline/FilterBar';
+import { FilterBar, RangeFollowControls, type TimelineFilter } from '../components/timeline/FilterBar';
 import { FunnelNav } from '../components/timeline/FunnelNav';
 import { ProblemsPanel } from '../components/timeline/ProblemsPanel';
 import { LaneDetailPanel } from '../components/timeline/LaneDetailPanel';
@@ -119,7 +119,10 @@ export function TimelinePage({ t, theme }: { t: Translate; theme: 'light' | 'dar
     <PageSection>
       {work ? <WorkStrip work={work} t={t} /> : null}
       <FilterBar value={filter} onChange={setFilter} t={t} />
-      <FunnelNav bands={bands} t={t} />
+      <div className="tlc-worknow-row">
+        <FunnelNav bands={bands} t={t} />
+        <RangeFollowControls value={filter} onChange={setFilter} t={t} />
+      </div>
       {problemLanes.length > 0 ? (
         <ProblemsPanel lanes={problemLanes} onOpenLane={selectLane} t={t} />
       ) : null}

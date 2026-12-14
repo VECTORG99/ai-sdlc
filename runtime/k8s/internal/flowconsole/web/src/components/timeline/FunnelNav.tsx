@@ -38,6 +38,7 @@ export function FunnelNav(props: {
             className={`tlc-funnel-band${band.count === 0 ? ' tlc-zero' : ''}`}
             aria-pressed="false"
             aria-label={t('funnel.label', { name, n: band.count })}
+            title={note ?? undefined}
             onClick={() => onBandClick?.(band)}
             data-control="funnel-band"
             data-option={band.key}
@@ -50,10 +51,7 @@ export function FunnelNav(props: {
               {band.stage ? STAGE_INITIAL[band.stage] : ''}
             </span>
             <span className="tlc-funnel-count">{band.count}</span>
-            <span className="tlc-funnel-name">
-              {name}
-              {note ? <small>{note}</small> : null}
-            </span>
+            <span className="tlc-funnel-name" title={note ?? undefined}>{name}</span>
           </button>
         );
       })}

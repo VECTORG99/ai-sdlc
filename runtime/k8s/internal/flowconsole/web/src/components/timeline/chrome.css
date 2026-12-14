@@ -46,7 +46,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
-  gap: var(--pf-t--global--spacer--xs);
+  gap: 2px;
   margin-block-end: var(--pf-t--global--spacer--md);
 }
 
@@ -60,7 +60,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--pf-t--global--spacer--xs);
-  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
+  padding: 2px 6px;
   border: 1px solid var(--pf-t--global--border--color--default);
   border-radius: var(--pf-t--global--border--radius--small);
   background: var(--pf-t--global--background--color--primary--default);
@@ -457,4 +457,27 @@
   fill: var(--tlc-ink);
   font-size: 9px;
   font-weight: 700;
+}
+
+/* ---------- work-now row: funnel left, view controls right ---------- */
+
+.tlc-worknow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--lg);
+  margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.tlc-worknow-row .tlc-funnel {
+  margin-block-end: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* The view controls never shrink; they pin to the right end even when the
+   row wraps. */
+.tlc-worknow-row .tlc-filterbar-view {
+  flex: none;
+  margin-inline-start: auto;
 }
