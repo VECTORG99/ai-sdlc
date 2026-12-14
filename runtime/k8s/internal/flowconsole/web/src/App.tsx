@@ -60,7 +60,7 @@ export default function App() {
   };
 
   const content = () => {
-    if (view === 'timeline') return <TimelinePage t={t} />;
+    if (view === 'timeline') return <TimelinePage t={t} theme={theme} />;
     return (
       <FactoryGate doc={doc} failed={failed} t={t}>
         {(factory) => {

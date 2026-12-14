@@ -242,3 +242,64 @@ export interface SnapshotDocument {
   status: ConsoleStatus;
   events: unknown[];
 }
+
+/** One ai-sdlc.flow-event (v3, with v2/v1 upgraded server-side). */
+export interface FlowEvent {
+  version: string;
+  id: string;
+  time: string;
+  component: string;
+  repository?: string;
+  issue?: number;
+  workItem?: string;
+  attempt?: number;
+  stage: string;
+  step?: string;
+  kind: string;
+  work?: string;
+  diagnostic?: string;
+  durationMs?: number;
+  latencyMs?: number;
+  attributes?: Record<string, string>;
+}
+
+/** One event with its hub cursor, as carried by snapshots and SSE "flows" batches. */
+export interface SnapshotElement {
+  cursor: number;
+  event: FlowEvent;
+}
+
+export interface FlowSnapshot {
+  version: string;
+  cursor: number;
+  next: number;
+  more: boolean;
+  gap?: boolean;
+  status: ConsoleStatus;
+  events: SnapshotElement[];
+}
+
+/** SSE payloads on the /events stream (event name -> JSON payload):
+ * - "status": ConsoleStatus
+ * - "ready": { cursor: number } — replay finished, live entries follow
+ * - "gap": { after: number } — entries after the cursor were evicted
+ * - "flows": SnapshotElement[] — SSE id is the batch's last cursor (Last-Event-ID resumes)
+ */
+export interface StreamReady { cursor: number }
+export interface StreamGap { after: number }
+
+export interface WorkSplit {
+  modelCalls: number;
+  generativeMs: number;
+  automatedSteps: number;
+  automatedMs: number;
+  toolRuns: number;
+  activeMs: number;
+}
+
+/** Response of /api/work: generative vs automated work distribution. */
+export interface WorkDocument {
+  version: string;
+  overall: WorkSplit;
+  lanes: Record<string, WorkSplit>;
+}

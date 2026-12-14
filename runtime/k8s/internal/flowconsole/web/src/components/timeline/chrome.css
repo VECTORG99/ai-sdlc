@@ -1,0 +1,399 @@
+/* Shared chrome of the PatternFly timeline view: filters, funnel, problems,
+ * detail panel, live feed, work strip and legend. Everything but the SVG
+ * chart itself. Class prefix tlc-; surfaces and text use PatternFly tokens. */
+
+.tlc-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+  margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.tlc-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--xs);
+  font-size: var(--pf-t--global--font--size--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.tlc-filterbar .tlc-spacer {
+  flex: 1;
+}
+
+.tlc-follow[aria-pressed='true'] {
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+/* ---------- funnel ---------- */
+
+.tlc-funnel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--pf-t--global--spacer--xs);
+  margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.tlc-funnel-title {
+  align-self: center;
+  margin-inline-end: var(--pf-t--global--spacer--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+.tlc-funnel-band {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--xs);
+  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: var(--pf-t--global--border--radius--small);
+  background: var(--pf-t--global--background--color--primary--default);
+  color: var(--pf-t--global--text--color--regular);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tlc-funnel-band.tlc-zero {
+  opacity: 0.55;
+}
+
+.tlc-funnel-count {
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+.tlc-funnel-name {
+  display: inline-flex;
+  flex-direction: column;
+  text-align: start;
+}
+
+.tlc-funnel-name small {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.tlc-swatch {
+  display: inline-block;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 0.2rem;
+  flex: none;
+}
+
+.tlc-swatch-outline {
+  border: 1.5px dashed var(--pf-t--global--text--color--subtle);
+}
+
+.tlc-swatch-hatch {
+  border: 1px solid var(--pf-t--global--color--status--warning--default);
+  background: repeating-linear-gradient(45deg, var(--pf-t--global--color--status--warning--default), var(--pf-t--global--color--status--warning--default) 2px, transparent 2px, transparent 5px);
+}
+
+/* ---------- problems ---------- */
+
+.tlc-problems {
+  margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.tlc-problem-list {
+  display: grid;
+  gap: var(--pf-t--global--spacer--xs);
+  padding: 0;
+  margin: 0 0 var(--pf-t--global--spacer--sm);
+  list-style: none;
+}
+
+.tlc-problem-list button,
+.tlc-problem-btn {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--sm);
+  width: 100%;
+  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
+  border: 0;
+  border-inline-start: 0.25rem solid var(--pf-t--global--color--status--danger--default);
+  border-radius: var(--pf-t--global--border--radius--small);
+  background: var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 12%));
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.tlc-problem-text {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.tlc-problem-note {
+  margin-inline-start: auto;
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+  white-space: nowrap;
+}
+
+/* ---------- work strip ---------- */
+
+.tlc-work {
+  margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.tlc-work-title {
+  margin-block: 0 var(--pf-t--global--spacer--sm);
+  font-size: var(--pf-t--global--font--size--lg);
+}
+
+.tlc-work-share {
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+  font-weight: var(--pf-t--global--font--weight--body);
+}
+
+.tlc-work-bar {
+  display: flex;
+  min-height: 0.875rem;
+  overflow: hidden;
+  border-radius: var(--pf-t--global--border--radius--small);
+  background: var(--pf-t--global--background--color--secondary--default, transparent);
+  margin-block-end: var(--pf-t--global--spacer--sm);
+}
+
+.tlc-work-seg {
+  min-width: 0.25rem;
+}
+
+.tlc-work-generative {
+  background: var(--pf-t--global--color--status--info--default);
+}
+
+.tlc-work-automated {
+  background: var(--pf-t--global--color--status--warning--default);
+}
+
+.tlc-work-sentence {
+  margin-block: 0 var(--pf-t--global--spacer--xs);
+}
+
+.tlc-work-key {
+  margin: 0;
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+}
+
+.tlc-work-glyph-generative {
+  color: var(--pf-t--global--color--status--info--default);
+}
+
+.tlc-work-glyph-automated {
+  color: var(--pf-t--global--color--status--warning--default);
+}
+
+/* ---------- lane detail panel ---------- */
+
+.tlc-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pf-t--global--spacer--sm);
+}
+
+.tlc-detail-head h2 {
+  margin: 0;
+}
+
+.tlc-bd {
+  margin-block: var(--pf-t--global--spacer--md);
+}
+
+.tlc-bd-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--pf-t--global--spacer--sm);
+  margin-block-end: var(--pf-t--global--spacer--xs);
+}
+
+.tlc-bd-title {
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+.tlc-bd-sub,
+.tlc-bd-note {
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+}
+
+.tlc-bd-bar {
+  display: flex;
+  height: 1rem;
+  overflow: hidden;
+  border-radius: var(--pf-t--global--border--radius--small);
+  margin-block-end: var(--pf-t--global--spacer--xs);
+}
+
+.tlc-bd-seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0.2rem;
+  overflow: hidden;
+  background: var(--tlc-seg, var(--pf-t--global--color--status--info--default));
+  color: #fff;
+  font-size: var(--pf-t--global--font--size--xs);
+}
+
+.tlc-bd-seg.tlc-bd-wait {
+  opacity: 0.35;
+  background: repeating-linear-gradient(45deg, var(--tlc-seg, #888), var(--tlc-seg, #888) 2px, transparent 2px, transparent 6px);
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.tlc-bd-seg.tlc-bd-open {
+  border-inline-end: 2px dashed var(--tlc-seg, #888);
+}
+
+.tlc-events {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.tlc-events li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pf-t--global--spacer--sm);
+  padding-block: 0.15rem;
+}
+
+.tlc-events li.tlc-group {
+  margin-block-start: var(--pf-t--global--spacer--sm);
+  font-weight: var(--pf-t--global--font--weight--body--bold);
+}
+
+.tlc-ev-time {
+  flex: none;
+  color: var(--pf-t--global--text--color--subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.tlc-ev-dot {
+  flex: none;
+  align-self: center;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 999px;
+  background: var(--pf-t--global--text--color--subtle);
+}
+
+.tlc-ev-dot[data-kind='completed'] { background: var(--pf-t--global--color--status--success--default); }
+.tlc-ev-dot[data-kind='failed'] { background: var(--pf-t--global--color--status--danger--default); }
+.tlc-ev-dot[data-kind='stopped-safely'] { background: var(--pf-t--global--color--status--warning--default); }
+.tlc-ev-dot[data-kind='started'],
+.tlc-ev-dot[data-kind='progressed'] { background: var(--pf-t--global--color--status--info--default); }
+.tlc-ev-dot[data-kind='quarantined'] { background: var(--pf-t--global--color--status--danger--default); }
+.tlc-ev-dot[data-kind='degraded'],
+.tlc-ev-dot[data-kind='blocked'] { background: var(--pf-t--global--color--status--warning--default); }
+
+.tlc-ev-detail {
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- live feed ---------- */
+
+.tlc-feed-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+  margin-block-end: var(--pf-t--global--spacer--sm);
+}
+
+.tlc-feed-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.tlc-feed-list li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: var(--pf-t--global--spacer--sm);
+  padding: var(--pf-t--global--spacer--xs) var(--pf-t--global--spacer--sm);
+  border-inline-start: 0.2rem solid transparent;
+}
+
+.tlc-feed-list li.tlc-problem {
+  background: var(--pf-t--global--background--color--secondary--default, rgb(128 128 128 / 12%));
+}
+
+.tlc-feed-what {
+  overflow-wrap: anywhere;
+}
+
+.tlc-feed-detail {
+  grid-column: 2;
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--sm);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- legend ---------- */
+
+.tlc-legend {
+  --tlc-ink: #0e0e0d;
+  --tlc-badge: #f0efec;
+  --tlc-degraded: var(--pf-t--global--color--status--warning--default);
+  --tlc-blocked: var(--pf-t--global--color--status--warning--default);
+  --tlc-quarantined: var(--pf-t--global--color--status--danger--default);
+  --tlc-muted: var(--pf-t--global--text--color--subtle);
+  --tlc-surface: var(--pf-t--global--background--color--primary--default);
+  margin-block-start: var(--pf-t--global--spacer--md);
+}
+
+.tlc-legend h2 {
+  margin-block: 0 var(--pf-t--global--spacer--sm);
+}
+
+.tlc-legend ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--lg);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.tlc-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pf-t--global--spacer--xs);
+}
+
+.tlc-legend-stages {
+  margin-block-end: var(--pf-t--global--spacer--sm);
+}
+
+.tlc-legend svg {
+  flex: none;
+}
+
+.tlc-legend .tlc-gen-tick {
+  stroke: #fff;
+  stroke-width: 1.4;
+}
+
+.tlc-legend .tlc-tool-run {
+  stroke: var(--tlc-ink);
+  stroke-width: 1.4;
+}
+
+.tlc-legend .tlc-count {
+  fill: var(--tlc-ink);
+  font-size: 9px;
+  font-weight: 700;
+}

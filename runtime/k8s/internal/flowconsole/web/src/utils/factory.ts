@@ -72,8 +72,9 @@ export function hasDoraData(d: Partial<FactoryDORA>): boolean {
 export function doraTiles(d: Partial<FactoryDORA>, t: Translate): MetricTile[] {
   const tiles: MetricTile[] = [];
   const days = Math.round((d.windowDays || 0) * 10) / 10;
+  const daysText = plural(t, 'fx.dora.freq.days', days, { d: days });
   let note = d.deploymentFrequency === null || d.deploymentFrequency === undefined ? t('fx.dora.freq.none')
-    : plural(t, 'fx.dora.freq.note', days, { n: d.deployments || 0, d: String(days) });
+    : plural(t, 'fx.dora.freq.note', days, { n: d.deployments || 0, d: daysText });
   tiles.push({ label: t('fx.dora.freq'), value: frequency(d.deploymentFrequency, t), note, help: t('fx.dora.freq.help') });
 
   note = d.changeFailureRate === null || d.changeFailureRate === undefined ? t('fx.dora.cfr.none')
