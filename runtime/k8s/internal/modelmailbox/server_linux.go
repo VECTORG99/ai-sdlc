@@ -44,6 +44,37 @@ type Server struct {
 	toolSequence uint64 // accessed only while holding toolActive
 	// surface, when set, restricts each chat request's tools (RestrictTools).
 	surface string
+	// callLimit, when set, is the generation's call allocation (LimitCalls);
+	// callsEnded publishes its end when a request beyond it arrives;
+	// callsSignalled records that it succeeded and callsAttempts how often
+	// it was tried. All accessed only while holding active.
+	callLimit      uint64
+	callsEnded     func() error
+	callsSignalled bool
+	callsAttempts  int
+}
+
+// maxCallEndAttempts bounds how often the mailbox tries to publish a call
+// allocation's end: a failed publication is retried on the agent's next
+// request beyond the allocation, at most this many times in total.
+const maxCallEndAttempts = 3
+
+// LimitCalls makes the server serve at most calls model requests, the
+// generation's call allocation (executor.CallLimit, #957). A request beyond
+// it is never published: ended is called until it succeeds (it publishes the executor's
+// call budget marker, so the launcher ends the generation on its step budget
+// and exports it; a failed publication is retried on later such requests, at
+// most maxCallEndAttempts times) and every such request is refused with
+// local_call_allocation.
+// The controller's durable ledger still bounds every call; this local bound
+// only ends the generation before the ledger would refuse a call, which
+// leaves no candidate.
+func (s *Server) LimitCalls(calls int, ended func() error) error {
+	if calls < 1 || calls > MaxRequests || ended == nil {
+		return errors.New("invalid mailbox call limit")
+	}
+	s.callLimit, s.callsEnded = uint64(calls), ended
+	return nil
 }
 
 // ToolLimits bounds the generator tool route: how many calls the attempt may
@@ -134,6 +165,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-s.active }()
 	default:
 		failure(w, 429, "request_already_pending")
+		return
+	}
+	if s.callLimit != 0 && s.sequence >= s.callLimit {
+		// The request is never published, whether or not its end is.
+		if !s.callsSignalled && s.callsAttempts < maxCallEndAttempts {
+			s.callsAttempts++
+			if err := s.callsEnded(); err != nil {
+				log.Printf("model call allocation marker not published calls=%d attempt=%d", s.callLimit, s.callsAttempts)
+			} else {
+				s.callsSignalled = true
+				log.Printf("model call allocation ended calls=%d", s.callLimit)
+			}
+		}
+		failure(w, 429, "local_call_allocation")
 		return
 	}
 	if s.sequence >= MaxRequests {
