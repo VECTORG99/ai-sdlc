@@ -31,7 +31,9 @@ The `openai` adapter streams from its upstream and stops a degenerate answer
 retry (see [Streaming and the degenerate-output guard](#streaming-and-the-degenerate-output-guard)).
 The gateway also attempts a completion once more after a transient upstream
 failure, inside the same call (see
-[Transient upstream failures](#transient-upstream-failures)).
+[Transient upstream failures](#transient-upstream-failures)), and never sends
+an upstream body larger than the upstream accepts (see
+[Upstream request limits](#upstream-request-limits)).
 
 Adding another provider means adding one `Adapter` subclass to
 `runtime/k8s/tools/model_adapters.py` (`ADAPTERS`) and the enum value to the
@@ -270,6 +272,7 @@ modelGateway:
     seconds: 300                                     # ceiling for one upstream call (30-570)
     credentialSecret: ""                             # optional Secret with key "credential"
     directAnswers: true                              # llama.cpp/vLLM: chat_template_kwargs.enable_thinking=false
+    # maxRequestBytes: 131072                        # optional: the upstream's largest request body (32768-16777216)
   benchmark:
     promptTokens: 16384      # worker planning envelope: the largest prompt one SCC step may need
     completionTokens: 4096   # and the largest answer: the generator profile's maxTokens
@@ -606,6 +609,97 @@ the first attempt's class in `"retriedReason"` (always `backend` today); its
 {"event": "model-call", "outcome": "failed", "seconds": 90.3, "budgetSeconds": 250, "reason": "backend", "retried": 1, "retriedReason": "backend"}
 ```
 
+## Upstream request limits
+
+Issue #1015. The mailbox bounds every model request at 128 KiB
+(`modelmailbox.MaxRequestBytes`, compacting older tool results to fit), and the
+gateway accepts exactly that bound. Before #1015 the upstream body could be
+larger than the request it carried: the adapters encoded it with Python's
+defaults, which escape every non-ASCII character (2-4 UTF-8 bytes) as a 6- or
+12-byte `\uXXXX` escape and add a space after every separator. On the
+OpenShift beta (quarkus-super-heroes issue 75, first attempt, call 23) a
+123,943-byte request reached the remote model bridge as a body over
+131,072 bytes, at least 7,130 bytes (5.8%) more, mostly from non-ASCII build
+output. The bridge's Caddy (`request_body max_size 128KiB`) refused it at once
+with a `400`, the gateway logged `backend`, and the generation stopped on a
+failed call.
+
+Now the gateway keeps the upstream body within a declared bound:
+
+- **Compact UTF-8.** Every adapter sends compact UTF-8 JSON, and the shared
+  request contract measures a request the same way (`encoded_size`). The
+  `openai` body is then the validated request plus its fixed fields (model
+  alias, `max_tokens`, stream options, about 320 bytes). The `anthropic`
+  translation adds about 40 bytes of block framing per message and
+  re-encodes tool-call arguments as objects: that drops their escaped quotes,
+  but a number in exponent notation can grow (`1e15` becomes
+  `1000000000000000.0`). `UPSTREAM_OVERHEAD_BYTES` (16 KiB) is the planning
+  allowance for both, giving `MAX_UPSTREAM_REQUEST_BYTES` = 144 KiB
+  (147,456 bytes). It is enforced on every body, not assumed: a body over it
+  is fitted or refused as below.
+- **A declared limit.** The installation may declare the upstream's largest
+  request body: `maxRequestBytes` in the model upstream document (32,768 to
+  16,777,216; chart value `modelGateway.upstream.maxRequestBytes`, gateway
+  variable `AI_SDLC_MODEL_UPSTREAM_MAX_REQUEST_BYTES`). Unset, the limit is
+  144 KiB; a larger value is bounded by it, so the gateway never sends more
+  than 144 KiB to any upstream. A malformed value stops the gateway at start.
+- **Fit before sending.** A body over the limit has its earlier tool results
+  replaced by a fixed marker (sizes only, never content), oldest first, until
+  it fits, with the mailbox's marker and order. Unlike the mailbox, which may
+  compact every result to keep its own bound, the gateway always keeps the
+  newest tool result verbatim: it is the one the model is about to act on.
+  The system and user prompts, assistant turns, tool calls and their ids also
+  keep their bytes, so the conversation stays well formed, and the same
+  request always yields the same body. The broker's request and its ledger record are unchanged; the model
+  sees less of the old results and can read them again.
+- **Refuse what cannot fit.** A body that is still over the limit (a prompt
+  or a newest tool result too large for it, with no earlier result left to
+  compact) is refused before anything is sent, as
+  `upstream-request-too-large`.
+- **Upstream size refusals.** An upstream `413`, or a `400` recognizable as a
+  size refusal (its first 512 bytes name a size bound, such as `too large` or
+  `max_size`, or the body was over 128 KiB, which the pre-#1015 bridge kit
+  refuses with a bare `400`), is attempted once more inside the same call
+  with the body compacted to three quarters of the refused size, when at
+  least 30 s of the call's budget remain (`SIZE_RETRIES`,
+  `SIZE_RETRY_FRACTION`, `SIZE_RETRY_MIN_SECONDS`). A second size refusal
+  fails as `upstream-request-too-large`. It is never retried as a
+  [transient failure](#transient-upstream-failures).
+
+The gateway answers `upstream-request-too-large` to the broker with HTTP 413
+(`upstream request too large`). The broker counts it as the model call outcome
+`request-too-large` and names the generator's stop
+`model-provider-request-too-large` instead of `model-provider`. The call is
+abandoned like any failed provider call, and the generation's change is
+salvaged like any other
+[model-failure exit](executor-failure-diagnostics.md#model-failure-exit-27):
+exported, captured with `generationEnded=model-failure`, verified, reviewed
+and, after a refusal, repaired.
+
+Each call's event records the last upstream body's size (`requestBytes`), so
+growth toward the limit is visible per call. Two further fields are
+independent: `toolResultsCompacted` (N > 0) whenever that body had earlier
+tool results compacted, including a body that fitted the limit at once after
+its first compaction, with no upstream refusal; and `sizeRetried: 1` only
+when the upstream refused a body on its size and the call was attempted
+again compacted, also when a later transient retry of the same call
+succeeded. On a refusal before sending, `requestBytes` is the smallest body
+it could have sent:
+
+```json
+{"event": "model-call", "outcome": "ok", "seconds": 41.0, "budgetSeconds": 250, "promptTokens": 33012, "completionTokens": 211, "estimated": false, "requestBytes": 129870}
+{"event": "model-call", "outcome": "ok", "seconds": 38.2, "budgetSeconds": 250, "promptTokens": 24410, "completionTokens": 190, "estimated": false, "requestBytes": 98301, "toolResultsCompacted": 6, "sizeRetried": 1}
+{"event": "model-call", "outcome": "failed", "seconds": 0.0, "budgetSeconds": 250, "reason": "upstream-request-too-large", "requestBytes": 151230}
+```
+
+High step budgets (`--generation-steps 64`) make long conversations common:
+a first attempt that reads and builds many times reaches the mailbox bound
+late in its calls, and the mailbox compacts it. Declare `maxRequestBytes`
+only for an upstream that accepts less than 144 KiB; the shipped remote model
+bridge kit accepts 256 KiB (see
+[its request size limit](remote-model-bridge.md#request-size-limit), which
+also has the upgrade note for existing bridges).
+
 ## Rewrite guard
 
 The executor prompt tells the model to change existing files with `edit_file`
@@ -896,9 +990,17 @@ A call attempted once more after a transient upstream failure carries
 [Transient upstream failures](#transient-upstream-failures)); both are absent
 otherwise.
 
+Every call that sent an upstream body carries its size in `"requestBytes"`.
+`"toolResultsCompacted": N` is present when that body had earlier tool
+results compacted to fit the limit, whether or not the upstream refused
+anything; `"sizeRetried": 1` is present only when the upstream refused a body
+on its size and the call was attempted once more (see
+[Upstream request limits](#upstream-request-limits)).
+
 `reason` is a fixed class: `truncated` (the answer reached its token bound),
 `degenerate` (the answer degenerated into repetition twice, see
-[the guard](#streaming-and-the-degenerate-output-guard)), `deadline`, `upstream-status`, `oversized`, `backend`, `unavailable`, `invalid`
+[the guard](#streaming-and-the-degenerate-output-guard)), `deadline`, `upstream-status`, `oversized`, `backend`, `unavailable`, `invalid`,
+`upstream-request-too-large` (see [Upstream request limits](#upstream-request-limits))
 or `other`. `estimated` is true when the upstream reported no usage and the counts are estimates. Events never contain request or response content. They separate
 a slow model from an answer cut off at its bound, which both surface as
 `model-provider` stops.
