@@ -192,6 +192,77 @@ the delivered beta issues and the evaluation corpus (fixtures under
 `internal/admission/testdata/readiness`), which keep their decisions, and the
 reasons name criteria only by position, never by their text.
 
+## Scope fit (RD5)
+
+`runtime/k8s` admission also estimates, before any generation, whether the
+issue fits one change of the repository's publication scope
+(`internal/scopefit`, issue #1338). It is deterministic and reads only the
+issue and the project manifest the current policy binds: `publication.allow`
+and `deny`, `maxChangedFiles`, the verification test globs and the Tekton
+module and npm directories. It does not run without a bound manifest.
+
+```
+RD5  Modules are the manifest's module directories: an allow glob's prefix
+     before a "src" segment (else the whole prefix), Tekton modules and npm
+     directories; documentation and test directories are not modules.
+     Surfaces are the allow globs' literal prefixes. A module is in scope
+     when some non-test allow glob reaches it: an empty literal prefix, or
+     glob and module one inside the other, segment by segment, wildcards
+     matched ("**/src/main/java/**", "rest-*/...", an npm directory under
+     "src"). The issue names modules and surfaces only by:
+       - declaration: one explicit list of known modules, read from its
+         start ("leading list"): a conventional title scope
+         ("fix(a,b,c): ..."), one "Module:"/"Modules:" line, or the first
+         non-empty line of the issue form's module field. The list stops
+         at the first token that is neither a known module nor a separator
+         (",", "and", "y", "e", "/", "&"), or after a token ending in ".",
+         ";" or ":". Matched exactly, or by a unique last segment.
+         Declarations in excluded sections or negated lines never count;
+       - mention (weak): any other known module named in those places:
+         the title's other words (names holding "-", "_" or "/"), the
+         rest of a declaration line after its list, "Services:" and
+         "Components:" lines, the form field's other lines, and module
+         directory paths;
+       - a repository file path anchored at a known top-level directory or
+         module, or module-relative ("src/...") under the one named module:
+         strong in the title or a criterion, weak elsewhere.
+     URLs, endpoints, templated paths, fenced blocks, negated clauses
+     ("`pom.xml` must not change"; the rest of the line still counts) and
+     sections headed Out of scope, Non-goals, References, Related, See also,
+     Background or Prior art are no evidence either way, and an unknown
+     name never counts. Tests (by directory or by the manifest's test globs)
+     and documentation never add a module or surface.
+     - needs-split (refused, requires-decomposition): one single
+       declaration itself lists 3 or more known modules, or 2 or more that
+       need more files than maxChangedFiles holds (one each plus one test).
+       Modules from different declarations, mentions and file paths are
+       never added together: they give split-suggested at most. The reason
+       and the comment list the declaration's modules by their manifest
+       names.
+     - scope-out-of-bounds (refused, needs-clarification): no named file is
+       inside the scope, and either every declared module is out of scope,
+       or no declared module is in scope and the title or a criterion names
+       a file publication can never take (always denied such as .github/,
+       a deny glob, or in no module the allow list reaches). Evidence cut by
+       the read bounds (64 KiB of description, 64 paths) never refuses.
+     - split-suggested (advisory): otherwise, two or more modules declared,
+       mentioned or named by an in-scope file (with one declared module,
+       other modules' files named only in the description are references
+       and do not count), or surfaces of two kinds: a user-interface
+       surface (templates, web UI, static assets) and an API or code
+       surface. A contract and its implementation are one kind.
+     - path-outside-scope (advisory): otherwise, any named file outside the
+       scope.
+```
+
+The threshold is deliberate. quarkus-super-heroes #75 (one module, the API
+contract and the UI template) was refused late, at publication, for needing
+about 9 files against a limit of 8, while #76, the same text for another
+module, was delivered in 7: the text cannot tell them apart, so the shape gets
+`split-suggested`, not a refusal. The delivered beta issues #82, #83, #88 and
+#89 get no scope code under the manifest they were delivered with (fixtures
+under `internal/admission/testdata`).
+
 ## Issue-template mapping
 
 `./install.sh init-manifest` proposes a GitHub issue form for the target
