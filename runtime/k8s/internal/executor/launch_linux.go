@@ -266,6 +266,14 @@ func Run(ctx context.Context, assignmentDigest string) int {
 	if os.WriteFile(prompt, []byte(launchPrompt(a, policy, p)), 0600) != nil {
 		return 1
 	}
+	// SCC reads the configuration verified above from an owner-only copy
+	// (issue #1327): the projected ConfigMap file is world-readable. The
+	// copy is written now and rewritten before every run (runGeneration),
+	// so a continuation never reads a copy the generation changed.
+	sccConfig := &configCopy{path: SCCConfigFile(stateDirectory), want: config}
+	if sccConfig.refresh() != nil {
+		return 1
+	}
 	if a.Toolchain != nil && prepareToolchain(ToolchainDirectory, ScratchDirectory, a.Toolchain) != nil {
 		return 1
 	}
@@ -278,7 +286,7 @@ func Run(ctx context.Context, assignmentDigest string) int {
 	}
 	started := time.Now()
 	tail := &stderrTail{}
-	stop := ends{stop: Stop{StopVersion, start.PodUID, assignmentDigest}}
+	stop := ends{stop: Stop{StopVersion, start.PodUID, assignmentDigest}, config: sccConfig}
 	if calls := CallLimit(a); calls > 0 {
 		stop.calls = CallBudget{CallBudgetVersion, start.PodUID, calls}
 	}
@@ -311,6 +319,11 @@ func Run(ctx context.Context, assignmentDigest string) int {
 	// SCC measures its time budget on the wall clock; the monotonic reading
 	// stops during a host suspend, and the wall clock can be stepped. Both
 	// are kept and the classification uses the larger.
+	// A run whose configuration copy could not be rewritten never ran; the
+	// generation fails closed, never salvaged or exported.
+	if sccConfig.refused {
+		return 1
+	}
 	monotonic, wall := time.Since(started), time.Now().Round(0).Sub(started.Round(0))
 	code := launcherExit(a, p, end, runCtx.Err() != nil, monotonic, wall)
 	// The export holds only what build_test and the build check see (issue
@@ -397,12 +410,21 @@ type sccRun struct {
 type ends struct {
 	stop  Stop
 	calls CallBudget
+	// config is SCC's owner-only configuration copy, rewritten before every
+	// run (issue #1327). It travels with the markers because every run of
+	// the generation, continuations included, receives them.
+	config *configCopy
 }
 
 // runGeneration runs SCC once with args. A generation can be stopped by the
 // controller after a failed model call (#1054), or ended by the mailbox at
 // its call allocation (#957): each watch kills SCC's process group.
 func runGeneration(runCtx context.Context, p Profile, stop ends, env, args []string, tail *stderrTail) sccRun {
+	// The copy lives in the generation's writable state directory: a run
+	// starts only after it is rewritten with the verified bytes.
+	if err := stop.config.refresh(); err != nil {
+		return sccRun{label: "config", err: err}
+	}
 	sccCtx, stopSCC := context.WithCancel(runCtx)
 	defer stopSCC()
 	stopped := watchStop(sccCtx, p, stop.stop, stopSCC)
@@ -612,6 +634,65 @@ func generationProfile(a Assignment, p Profile, now time.Time) (Profile, bool) {
 	return p, true
 }
 
+// SCCConfigFile is the owner-only copy of SCC's configuration in the state
+// directory, which SC_CONFIG_PATH names (issue #1327). The projected
+// ConfigMap file (InputDirectory/scc-config.json) is mode 0444 owned by root
+// with the pod's fsGroup: SCC warns about any group or other permission bit
+// on its configuration, and the kubelet adds group read for the fsGroup to
+// every projected file whatever its defaultMode, while a projected file
+// without group read (no fsGroup) would be unreadable to a non-root user. The
+// launcher therefore verifies the projected bytes (SCCToolConfiguration) and
+// writes them, as the container's own user whatever its UID, to this file.
+func SCCConfigFile(stateDirectory string) string { return stateDirectory + "/run/scc-config.json" }
+
+// writePrivateConfig creates path with mode 0400 and writes config. It
+// refuses an existing file or symbolic link (O_EXCL), so the copy is always
+// the one the launcher verified.
+func writePrivateConfig(path string, config []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(config); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// configCopy is SCC's owner-only configuration copy: its path, the verified
+// bytes it must hold, and whether a rewrite failed.
+type configCopy struct {
+	path    string
+	want    []byte
+	refused bool
+}
+
+var errConfigCopy = errors.New("SCC configuration copy unavailable")
+
+// refresh replaces the copy with the verified bytes: whatever is at the path
+// (a changed file, another mode, a symbolic link) is removed, never followed,
+// and a new 0400 file is created exclusively. Any failure, or a missing copy
+// description, marks the copy refused and fails closed.
+func (c *configCopy) refresh() error {
+	if c == nil {
+		return errConfigCopy
+	}
+	if c.path == "" || len(c.want) == 0 {
+		c.refused = true
+		return errConfigCopy
+	}
+	if err := os.Remove(c.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		c.refused = true
+		return errConfigCopy
+	}
+	if writePrivateConfig(c.path, c.want) != nil {
+		c.refused = true
+		return errConfigCopy
+	}
+	return nil
+}
+
 // launchEnvironment is SCC's complete, explicit environment. With a
 // toolchain, its declared directories precede the worker image's on PATH,
 // TMPDIR and the XDG cache move to the disk-backed scratch volume, and the
@@ -623,7 +704,7 @@ func launchEnvironment(p Profile, toolchain *Toolchain, stateDirectory string) [
 	}
 	env := []string{
 		"PATH=" + toolchain.SearchPath(), "HOME=" + stateDirectory + "/home", "TMPDIR=" + temporary, "LC_ALL=C.UTF-8", "NO_COLOR=1", "CI=1",
-		"SC_CONFIG_PATH=" + InputDirectory + "/scc-config.json", "SC_BASE_URL=http://127.0.0.1:8091/v1", "SC_MODEL=" + p.Model,
+		"SC_CONFIG_PATH=" + SCCConfigFile(stateDirectory), "SC_BASE_URL=http://127.0.0.1:8091/v1", "SC_MODEL=" + p.Model,
 		"NODE_OPTIONS=--max-old-space-size=256", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		noBytecodeName + "=" + noBytecodeValue,
 	}
