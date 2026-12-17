@@ -238,12 +238,15 @@ def live_pids(run, provider, node, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
     node in ``libpod-<id>.scope/container`` (docker in
     ``docker-<id>.scope``), and an ancestor bounds it as much as its own
     level, so the container's host cgroup is resolved from its init pid and
-    every level is read (a level without the pids controller bounds
-    nothing). When the host path cannot be resolved (a remote runtime) only
-    the inner level counts. The stored inspect value is never consulted:
-    podman 4.9 applies ``podman update --pids-limit`` to the live cgroup but
-    keeps reporting the creation value (#1370), so the cgroups are the
-    authority and inspect stays metadata."""
+    every level through the runtime scope is read (a level without the pids
+    controller bounds nothing). Docker's kind node runs systemd as PID 1,
+    which moves itself into a child ``init.scope`` below the runtime scope;
+    that child only bounds systemd's own group, not the whole container, so
+    it is not part of the node's limit. When the host path cannot be
+    resolved (a remote runtime) only the inner level counts. The stored
+    inspect value is never consulted: podman 4.9 applies ``podman update
+    --pids-limit`` to the live cgroup but keeps reporting the creation value
+    (#1370), so the cgroups are the authority and inspect stays metadata."""
     levels = {'container': _cgroup(run, provider, node, 'pids.max')}
     pid = _command(run, [provider, 'inspect', '--format', PID_FORMAT, node]).stdout.strip()
     relative = ''
@@ -254,6 +257,13 @@ def live_pids(run, provider, node, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
         except OSError:
             relative = ''
     parts = [part for part in relative.split('/') if part]
+    if provider == 'docker':
+        # A kind node's systemd sits in docker-<id>.scope/init.scope; the
+        # container's own boundary is the runtime scope above it.
+        runtime = next((index for index, part in enumerate(parts)
+                        if part.startswith('docker-') and part.endswith('.scope')), None)
+        if runtime is not None:
+            parts = parts[:runtime + 1]
     if parts:
         for depth in range(len(parts) + 1):
             name = '/'.join(parts[:depth]) or '/'

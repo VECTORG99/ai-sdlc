@@ -289,6 +289,31 @@ class ApplyTests(unittest.TestCase):
             report = kind_nodes.apply(fixed.run, 'podman', 'c', 'c-control-plane', self.WANT, Path(root), Path(proc))
             self.assertEqual((report['pidsLimit'], report['inspectPidsLimit']), (8192, 2048))
 
+    def test_docker_systemd_init_scope_is_not_the_container_limit(self):
+        # On Docker the kind node's systemd moves PID 1 into
+        # docker-<id>.scope/init.scope. Its pids.max bounds systemd's own
+        # group, not the container: the runtime scope is the node's limit.
+        with tempfile.TemporaryDirectory() as proc, tempfile.TemporaryDirectory() as root:
+            Path(proc, '4242').mkdir()
+            Path(proc, '4242', 'cgroup').write_text('0::/system.slice/docker-abc.scope/init.scope\n')
+            scope = Path(root, 'system.slice', 'docker-abc.scope')
+            inner = scope / 'init.scope'
+            inner.mkdir(parents=True)
+            Path(root, 'pids.max').write_text('max\n')
+            Path(root, 'system.slice', 'pids.max').write_text('max\n')
+            (scope / 'pids.max').write_text('8192\n')
+            (inner / 'pids.max').write_text('2514\n')
+            node = FakeNode(pids=8192, live='8192', pid='4242')
+            live = kind_nodes.live_pids(node.run, 'docker', 'c-control-plane', Path(root), Path(proc))
+            self.assertEqual(live['effective'], 8192)
+            self.assertNotIn('system.slice/docker-abc.scope/init.scope', live['levels'])
+            report = kind_nodes.apply(node.run, 'docker', 'c', 'c-control-plane', self.WANT, Path(root), Path(proc))
+            self.assertEqual(report['pidsLimit'], 8192)
+            # A bound on the runtime scope itself still counts.
+            (scope / 'pids.max').write_text('2048\n')
+            live = kind_nodes.live_pids(node.run, 'docker', 'c-control-plane', Path(root), Path(proc))
+            self.assertEqual(live['effective'], 2048)
+
     def test_create_env_selects_a_scoped_containers_conf_for_podman(self):
         # The supported configuration path of the workaround: the node
         # containers are created with pids_limit, so inspect and the cgroup
