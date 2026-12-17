@@ -104,23 +104,26 @@ jobs:
         apiserver: ['1.34', 'current']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Resolve the pinned kind node image
+      - name: Route Docker Hub pulls through mirror.gcr.io (issue #1175)
+        run: python3 tools/ci_docker_hub_mirror.py
+      - name: Resolve and pre-pull the pinned kind node image
         id: node
+        timeout-minutes: 4
         run: |
           python3 - <<'PY'
           import json
           import os
+          import subprocess
           from pathlib import Path
           # Oldest supported API server: Kubernetes 1.34. 'current' tracks the
           # Konflux CI lock's nodeImage.
           images = {'1.34': 'kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d'}
           lock = json.loads(Path('runtime/k8s/deploy/konflux/upstream.lock.json').read_text())
           image = images.get('${{ matrix.apiserver }}', lock['nodeImage'])
+          subprocess.run(['docker', 'pull', '--platform', 'linux/amd64', image], check=True, timeout=210)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write('image=' + image + '\n')
           PY
-      - name: Route Docker Hub pulls through mirror.gcr.io and pre-pull the node image (issue #1175)
-        run: python3 tools/ci_docker_hub_mirror.py --pull "${{ steps.node.outputs.image }}"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: runtime/k8s/go.mod
