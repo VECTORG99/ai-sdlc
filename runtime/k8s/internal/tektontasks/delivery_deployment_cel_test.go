@@ -1,10 +1,12 @@
 package tektontasks
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -13,6 +15,9 @@ import (
 	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/os-santiago/ai-sdlc/runtime/k8s/internal/building"
+	"github.com/os-santiago/ai-sdlc/runtime/k8s/internal/buildworkload"
 )
 
 // The chart's delivery Deployment admission policy
@@ -37,6 +42,9 @@ var (
 	// podSpecFields are compared exactly, like every other field the delivery
 	// controller may not change: setting, changing or removing one is refused,
 	// and an unchanged value (set by whoever owns the Deployment) is admitted.
+	// Fields the oldest supported API server's PodSpec schema does not declare
+	// are compared through dyn(), like the retired fields: a typed selector
+	// for them is a CEL type-checking warning there (#1400).
 	podSpecFields = []string{"activeDeadlineSeconds", "affinity", "automountServiceAccountToken", "dnsConfig", "dnsPolicy", "enableServiceLinks",
 		"ephemeralContainers", "evictionResponders", "hostAliases", "hostIPC", "hostNetwork", "hostPID", "hostUsers", "hostname", "hostnameOverride",
 		"imagePullSecrets", "initContainers", "nodeName", "nodeSelector", "os", "overhead", "preemptionPolicy", "priority", "priorityClassName",
@@ -49,7 +57,18 @@ var (
 	// schedulingGroup. The policy keeps comparing it so a 1.35 cluster with the
 	// gate enabled cannot have it changed by the delivery controller (#1382).
 	retiredPodSpecFields = []string{"workloadRef"}
-	containerFields      = []string{"args", "command", "env", "envFrom", "imagePullPolicy", "lifecycle", "livenessProbe", "name", "ports",
+	// podSpecFieldsKube134 are the JSON tags of corev1.PodSpec in k8s.io/api
+	// v0.34 (Kubernetes 1.34, the oldest supported API server), including
+	// containers. A typed selector for any other PodSpec field is a
+	// type-checking warning on that server, so the generated policy reaches
+	// those fields through dyn().
+	podSpecFieldsKube134 = []string{"activeDeadlineSeconds", "affinity", "automountServiceAccountToken", "containers", "dnsConfig", "dnsPolicy",
+		"enableServiceLinks", "ephemeralContainers", "hostAliases", "hostIPC", "hostNetwork", "hostPID", "hostUsers", "hostname", "hostnameOverride",
+		"imagePullSecrets", "initContainers", "nodeName", "nodeSelector", "os", "overhead", "preemptionPolicy", "priority", "priorityClassName",
+		"readinessGates", "resourceClaims", "resources", "restartPolicy", "runtimeClassName", "schedulerName", "schedulingGates", "securityContext",
+		"serviceAccount", "serviceAccountName", "setHostnameAsFQDN", "shareProcessNamespace", "subdomain", "terminationGracePeriodSeconds",
+		"tolerations", "topologySpreadConstraints", "volumes"}
+	containerFields = []string{"args", "command", "env", "envFrom", "imagePullPolicy", "lifecycle", "livenessProbe", "name", "ports",
 		"readinessProbe", "resizePolicy", "resources", "restartPolicy", "restartPolicyRules", "securityContext", "startupProbe", "stdin", "stdinOnce",
 		"terminationMessagePath", "terminationMessagePolicy", "tty", "volumeDevices", "volumeMounts", "workingDir"}
 )
@@ -57,6 +76,31 @@ var (
 // same is the presence-safe equality of one field of object and oldObject.
 func same(path string) string {
 	return fmt.Sprintf("(has(object.%[1]s) == has(oldObject.%[1]s)) && (!has(object.%[1]s) || object.%[1]s == oldObject.%[1]s)", path)
+}
+
+// sameDyn is same() for a PodSpec field absent from the oldest supported API
+// server's schema: only a dynamic select type-checks there without warnings.
+func sameDyn(field string) string {
+	object := "dyn(object.spec.template.spec)." + field
+	old := "dyn(oldObject.spec.template.spec)." + field
+	return fmt.Sprintf("(has(%[1]s) == has(%[2]s)) && (!has(%[1]s) || %[1]s == %[2]s)", object, old)
+}
+
+// podSpecComparisons emits a typed same() for fields the oldest supported API
+// server declares and a dyn() one for every newer or retired field.
+func podSpecComparisons() string {
+	parts := make([]string, 0, len(podSpecFields)+len(retiredPodSpecFields))
+	for _, field := range podSpecFields {
+		if slices.Contains(podSpecFieldsKube134, field) {
+			parts = append(parts, same("spec.template.spec."+field))
+		} else {
+			parts = append(parts, sameDyn(field))
+		}
+	}
+	for _, field := range retiredPodSpecFields {
+		parts = append(parts, sameDyn(field))
+	}
+	return strings.Join(parts, " &&\n  ")
 }
 
 func all(paths []string, prefix string) string {
@@ -77,7 +121,7 @@ func deliveryValidations() []validation {
 		{all(metadataFields, "metadata."), "the delivery controller changes no Deployment metadata"},
 		{all(deploymentSpecFields, "spec."), "the delivery controller changes only container images"},
 		{same("spec.template.metadata"), "the delivery controller changes only container images"},
-		{all(append(slices.Clone(podSpecFields), retiredPodSpecFields...), "spec.template.spec."), "the delivery controller changes only container images"},
+		{podSpecComparisons(), "the delivery controller changes only container images"},
 		{fmt.Sprintf("size(object.spec.template.spec.containers) == size(oldObject.spec.template.spec.containers) && size(object.spec.template.spec.containers) <= %d", maxDeliveryContainers),
 			"the delivery controller neither adds nor removes containers"},
 	}
@@ -283,39 +327,130 @@ func TestDeliveryPolicyComparesNewAndRetiredPodSpecFields(t *testing.T) {
 	}
 }
 
+// jsonTags returns the sorted JSON field names of an API type, minus exempt.
+func jsonTags(v any, exempt ...string) []string {
+	var out []string
+	ty := reflect.TypeOf(v)
+	for i := 0; i < ty.NumField(); i++ {
+		name := strings.Split(ty.Field(i).Tag.Get("json"), ",")[0]
+		if name != "" && name != "-" && !slices.Contains(exempt, name) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // The compared field lists are exactly the API types' fields, minus the
 // fields the policy treats on purpose: containers (compared by index), a
 // container's image (the one field it may change) and the pod template
 // (compared as its metadata and pod spec). A k8s.io/api bump that adds a
 // field, or a dropped entry, fails here.
 func TestDeliveryPolicyComparesEveryAPIField(t *testing.T) {
-	tags := func(v any, exempt ...string) []string {
-		var out []string
-		ty := reflect.TypeOf(v)
-		for i := 0; i < ty.NumField(); i++ {
-			name := strings.Split(ty.Field(i).Tag.Get("json"), ",")[0]
-			if name != "" && name != "-" && !slices.Contains(exempt, name) {
-				out = append(out, name)
-			}
-		}
-		sort.Strings(out)
-		return out
-	}
 	sorted := func(v []string) []string { v = slices.Clone(v); sort.Strings(v); return v }
-	if got, want := sorted(podSpecFields), tags(corev1.PodSpec{}, "containers"); !slices.Equal(got, want) {
+	if got, want := sorted(podSpecFields), jsonTags(corev1.PodSpec{}, "containers"); !slices.Equal(got, want) {
 		t.Fatalf("pod spec fields\n got %v\nwant %v", got, want)
 	}
 	// A retired field is absent from the API type; if it returns, it moves
 	// back to podSpecFields.
 	for _, retired := range retiredPodSpecFields {
-		if slices.Contains(tags(corev1.PodSpec{}), retired) || slices.Contains(podSpecFields, retired) {
+		if slices.Contains(jsonTags(corev1.PodSpec{}), retired) || slices.Contains(podSpecFields, retired) {
 			t.Fatalf("retired pod spec field %s is in the API type or the compared list", retired)
 		}
 	}
-	if got, want := sorted(containerFields), tags(corev1.Container{}, "image"); !slices.Equal(got, want) {
+	if got, want := sorted(containerFields), jsonTags(corev1.Container{}, "image"); !slices.Equal(got, want) {
 		t.Fatalf("container fields\n got %v\nwant %v", got, want)
 	}
-	if got, want := sorted(deploymentSpecFields), tags(appsv1.DeploymentSpec{}, "template"); !slices.Equal(got, want) {
+	if got, want := sorted(deploymentSpecFields), jsonTags(appsv1.DeploymentSpec{}, "template"); !slices.Equal(got, want) {
 		t.Fatalf("deployment spec fields\n got %v\nwant %v", got, want)
+	}
+}
+
+// A typed object/oldObject selector for a PodSpec field absent from the API
+// server's schema is a CEL type-checking warning on that server, which the
+// kind gate refuses (#1400). Every generated admission policy is checked
+// against the JSON tags of the oldest supported type (podSpecFieldsKube134
+// above, k8s.io/api v0.34) and of the compiled one: a field missing from
+// either must be reached through dyn(), as the build Pod policy already did
+// for workloadRef (#1382). This replaces the fixed three-field string guard
+// that only covered the known offenders.
+func TestGeneratedAdmissionPoliciesSelectOnlyServedPodSpecFields(t *testing.T) {
+	current := jsonTags(corev1.PodSpec{})
+	policyExpressions := func(raw []byte) []string {
+		var policy struct {
+			Spec struct {
+				Variables []struct {
+					Expression string `json:"expression"`
+				} `json:"variables"`
+				MatchConditions []struct {
+					Expression string `json:"expression"`
+				} `json:"matchConditions"`
+				Validations []struct {
+					Expression string `json:"expression"`
+				} `json:"validations"`
+				Mutations []struct {
+					JSONPatch struct {
+						Expression string `json:"expression"`
+					} `json:"jsonPatch"`
+				} `json:"mutations"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &policy); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, v := range policy.Spec.Variables {
+			out = append(out, v.Expression)
+		}
+		for _, c := range policy.Spec.MatchConditions {
+			out = append(out, c.Expression)
+		}
+		for _, v := range policy.Spec.Validations {
+			out = append(out, v.Expression)
+		}
+		for _, m := range policy.Spec.Mutations {
+			out = append(out, m.JSONPatch.Expression)
+		}
+		return out
+	}
+	id := "11111111-1111-1111-1111-111111111111"
+	slot := building.Slot{ClusterUID: id, NamespaceUID: id, PVCUID: id, PVUID: id, NodeUID: id, NodeBootID: id,
+		StorageIdentitySHA256: strings.Repeat("a", 64), Namespace: "ai-sdlc-builds", PVC: "slot-1", Node: "node-1",
+		CapacityBytes: 4 << 30, InodeLimit: 32768}
+	config := buildworkload.AdmissionConfiguration{Version: "ai-sdlc.build-admission-input/v1", ClusterUID: id, NamespaceUID: id,
+		PublisherImage: "quay.io/os-santiago/ai-sdlc@sha256:" + strings.Repeat("a", 64),
+		DeniedTargets:  []buildworkload.DeniedTarget{{Host: "10.0.0.1", Port: 443}, {Host: "10.0.0.2", Port: 443}}}
+	buildPolicy, _, err := buildworkload.AdmissionForInstallation(config, []building.Slot{slot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildMutation, _ := buildworkload.BoundsMutation()
+	var delivery []string
+	for _, v := range deliveryValidations() {
+		delivery = append(delivery, v.Expression)
+	}
+	// The PodSpec path inside each policy's admitted object: the build
+	// policies admit Pods, the delivery policy admits Deployments.
+	for name, p := range map[string]struct {
+		podSpecPath string
+		expressions []string
+	}{
+		"build Pod validating policy": {"spec", policyExpressions(buildPolicy)},
+		"build Pod mutating policy":   {"spec", policyExpressions(buildMutation)},
+		"delivery Deployment policy":  {`spec\.template\.spec`, delivery},
+	} {
+		selector := regexp.MustCompile(`(?:^|[^\w.])(?:object|oldObject)\.` + p.podSpecPath + `\.([A-Za-z][A-Za-z0-9]*)`)
+		found := 0
+		for _, expression := range p.expressions {
+			for _, match := range selector.FindAllStringSubmatch(expression, -1) {
+				found++
+				if field := match[1]; !slices.Contains(podSpecFieldsKube134, field) || !slices.Contains(current, field) {
+					t.Errorf("%s: %s selects a PodSpec field absent from a supported schema; read it through dyn()", name, match[0])
+				}
+			}
+		}
+		if found == 0 {
+			t.Errorf("%s: no typed PodSpec selectors found", name)
+		}
 	}
 }

@@ -85,22 +85,9 @@ func TestBuildPodAdmissionRefusesSchedulingGroupsAndEvictionResponders(t *testin
 	}
 }
 
-// A typed reference to a PodSpec field newer than the API server's schema is a
-// CEL type-checking warning there, which the build admission verifier refuses.
-// The fields newer than the oldest supported server are read through
-// dyn(object.spec) only (#1382).
-func TestBuildPodAdmissionReadsNewerPodSpecFieldsDynamically(t *testing.T) {
-	cfg, p, _, _ := setup(t)
-	raw, _, e := Admission(p, cfg.Slots)
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, field := range []string{"schedulingGroup", "workloadRef", "evictionResponders"} {
-		if strings.Contains(string(raw), "object.spec."+field) {
-			t.Errorf("the policy reads object.spec.%s with a typed reference; read it through dyn(object.spec)", field)
-		}
-		if !strings.Contains(string(raw), "dyn(object.spec)."+field) {
-			t.Errorf("the policy no longer refuses %s", field)
-		}
-	}
-}
+// Typed references to PodSpec fields absent from a supported API server's
+// schema are CEL type-checking warnings there. The generic guard lives with
+// the delivery policy generator
+// (internal/tektontasks.TestGeneratedAdmissionPoliciesSelectOnlyServedPodSpecFields),
+// which compares every typed PodSpec selector of the generated policies —
+// this one included — against the oldest supported k8s.io/api tags (#1400).

@@ -1,25 +1,149 @@
 #!/usr/bin/env python3
-"""Inspect unschedulable synthetic Tekton Pods and test mandatory Pod admission."""
+"""Inspect unschedulable synthetic Tekton Pods and test mandatory Pod admission.
+
+With --typecheck-only it instead installs the compiled build Pod admission
+policies on a disposable kind cluster and refuses CEL type-checking warnings
+(status.typeChecking.expressionWarnings), the gate of issue #1400."""
 import argparse
 import base64
 import copy
 import json
+import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import time
 
 import konflux_fixture_guard as guard
 import fixture_cleanup
+import install
+
+
+def typecheck_only(args):
+    if args.binary is None or args.node_image is None:
+        raise ValueError('--typecheck-only requires --binary and --node-image')
+    if not re.fullmatch(r'kindest/node:v[0-9.]+@sha256:[a-f0-9]{64}', args.node_image):
+        raise ValueError('--node-image must pin kindest/node by digest')
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    tools = install.tools(install.tool_cache(), names=('kind', 'kubectl'))
+    nonce = secrets.token_hex(8)
+    cluster = 'ai-sdlc-typecheck-' + nonce[:10]
+    kubeconfig = args.output / 'kubeconfig'
+    env = dict(os.environ, KIND_EXPERIMENTAL_PROVIDER=args.provider)
+    deadline = time.monotonic() + 420
+    report = {'version': 1, 'status': 'failed', 'cluster': cluster, 'nodeImage': args.node_image,
+              'scope': 'disposable kind cluster; admission policy CEL type-checking only',
+              'policies': {}, 'cleanupComplete': False}
+
+    def persist():
+        (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+
+    def run(argv, value=None, limit=60):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError('Type-check gate deadline exceeded')
+        return subprocess.run([str(x) for x in argv],
+                              input=json.dumps(value) if value is not None else None,
+                              capture_output=True, text=True, check=True,
+                              timeout=min(limit, remaining), env=env)
+
+    kubectl = [tools['kubectl'], '--kubeconfig', kubeconfig,
+               '--context', 'kind-' + cluster, '--request-timeout=10s']
+
+    def call(argv, value=None):
+        return run(kubectl + argv, value)
+
+    def apply(obj):
+        result = call(['apply', '-f', '-', '-o', 'json'], obj)
+        # MutatingAdmissionPolicy v1 has no status subresource; warnings its
+        # expressions produce surface only as Warning response headers here.
+        warnings = [line for line in result.stderr.splitlines() if line.startswith('Warning:')]
+        if warnings:
+            raise ValueError('Server warnings installing admission policy: ' + ' '.join(warnings)[:2000])
+        return json.loads(result.stdout)
+
+    try:
+        # Synthetic fixture identity: the admission compiler only embeds it in
+        # the generated expressions; nothing here grants real authority.
+        uid = '11111111-1111-1111-1111-111111111111'
+        request = {'admission': {'version': 'ai-sdlc.build-admission-input/v1',
+                                 'clusterUID': uid, 'namespaceUID': uid,
+                                 'publisherImage': 'quay.io/os-santiago/ai-sdlc@sha256:' + 'a' * 64,
+                                 'deniedTargets': [{'host': '10.0.0.1', 'port': 443},
+                                                   {'host': '10.0.0.2', 'port': 443}]},
+                   'slots': [{'clusterUID': uid, 'namespaceUID': uid, 'pvcUID': uid, 'pvUID': uid,
+                              'nodeUID': uid, 'nodeBootID': uid, 'storageIdentitySHA256': 'a' * 64,
+                              'namespace': 'ai-sdlc-builds', 'pvc': 'slot-1', 'node': 'node-1',
+                              'capacityBytes': 4 << 30, 'inodeLimit': 32768}]}
+        compiled = json.loads(run([args.binary, 'build-admission'], request).stdout)
+        if compiled.get('kind') != 'List':
+            raise ValueError('Admission compiler did not emit a List')
+        items = {item['kind']: item for item in compiled['items']}
+        run([tools['kind'], 'create', 'cluster', '--name', cluster,
+             '--image', args.node_image, '--kubeconfig', kubeconfig, '--wait', '120s'], limit=240)
+        node = json.loads(run([args.provider, 'inspect', cluster + '-control-plane']).stdout)[0]
+        if node['Config']['Labels'].get('io.x-k8s.kind.cluster') != cluster:
+            raise ValueError('Wrong fixture node owner')
+        report['serverVersion'] = json.loads(call(['version', '-o', 'json']).stdout)['serverVersion']['gitVersion']
+        apply(items['ValidatingAdmissionPolicy'])
+        apply(items['ValidatingAdmissionPolicyBinding'])
+        served = {r['name'] for r in json.loads(
+            call(['get', '--raw', '/apis/admissionregistration.k8s.io/v1']).stdout)['resources']}
+        # Native MutatingAdmissionPolicy v1 exists only on Kubernetes 1.36+;
+        # its Warning headers were already refused by apply().
+        if 'mutatingadmissionpolicies' in served:
+            apply(items['MutatingAdmissionPolicy'])
+            apply(items['MutatingAdmissionPolicyBinding'])
+            report['mutatingPoliciesInstalled'] = [items['MutatingAdmissionPolicy']['metadata']['name']]
+        name = items['ValidatingAdmissionPolicy']['metadata']['name']
+        until = time.monotonic() + 60
+        while time.monotonic() < until:
+            observed = json.loads(call(['get', 'validatingadmissionpolicies', name, '-o', 'json']).stdout)
+            checking = observed.get('status', {}).get('typeChecking')
+            if checking is not None:
+                warnings = checking.get('expressionWarnings', [])
+                report['policies'][name] = {'kind': 'validatingadmissionpolicies',
+                                            'expressionWarnings': warnings}
+                if warnings:
+                    raise ValueError('CEL type-checking warnings: ' + json.dumps(warnings)[:2000])
+                break
+            time.sleep(2)
+        else:
+            raise ValueError('API server never reported type checking for ' + name)
+        report['status'] = 'passed'
+    except Exception as exc:
+        report['failure'] = str(exc)[-2000:]
+        raise
+    finally:
+        deadline = time.monotonic() + 120
+        try:
+            run([tools['kind'], 'delete', 'cluster', '--name', cluster,
+                 '--kubeconfig', kubeconfig], limit=110)
+            report['cleanupComplete'] = True
+        except Exception as exc:
+            report['cleanupFailure'] = str(exc)[-500:]
+        persist()
+    print(json.dumps(report))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--compiled', type=Path, required=True)
+    p.add_argument('--compiled', type=Path)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--cluster', default='ai-sdlc-konflux-reviewed')
     p.add_argument('--inspect-only', action='store_true')
+    p.add_argument('--typecheck-only', action='store_true',
+                   help='install the policies on a disposable kind cluster and refuse CEL type-checking warnings')
+    p.add_argument('--provider', choices=('podman', 'docker'), default='podman')
+    p.add_argument('--binary', type=Path, help='compiled migrator binary for --typecheck-only')
+    p.add_argument('--node-image', help='pinned kindest/node image for --typecheck-only')
     args = p.parse_args()
+    if args.typecheck_only:
+        typecheck_only(args)
+        return
+    if args.compiled is None:
+        p.error('--compiled is required')
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     state, tools = guard.installation_paths(args.cluster)
     owner = json.loads((state / 'konflux-ownership.json').read_text())
