@@ -10,7 +10,12 @@ on every later install. Memory and CPU caps are optional and off by default.
 ``podman update`` and ``docker update`` change the container's stored
 configuration, not only its running cgroup, so the values survive
 ``podman restart`` and a stop/start of the node (verified with kind 0.33 and
-podman 5.8; see docs/operations/kind-node-resources.md).
+podman 5.8; see docs/operations/kind-node-resources.md). Podman 4.9 (the
+Ubuntu 24.04 package) applies ``podman update --pids-limit`` to the live
+cgroup but keeps reporting the creation value in inspect (#1370), so a new
+cluster is created with a scoped containers.conf (``pids_limit`` through
+``CONTAINERS_CONF_OVERRIDE``) and reconciliation decides and verifies on the
+live cgroups, treating the stored inspect field as metadata.
 
 The pid budget relates the node limit to the bounds that depend on it: every
 pod is capped by the kubelet podPidsLimit (offline-runtime/kubelet-pods.json),
@@ -212,6 +217,53 @@ def _cgroup(run, provider, node, name):
 
 
 HEADROOM = 1.1
+CGROUP_ROOT = Path('/sys/fs/cgroup')
+PID_FORMAT = '{{.State.Pid}}'
+
+
+def _pids_value(text):
+    """A pids.max entry: its integer, or None for 'max' (unlimited)."""
+    if text == 'max':
+        return None
+    if not text.isdigit():
+        raise ValueError('Cannot read the node pid limit: ' + text)
+    return int(text)
+
+
+def live_pids(run, provider, node, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
+    """The node's effective live pid limit: the smallest pids.max across its
+    cgroup levels, or None when unlimited.
+
+    The value read inside the node is only the inner level: podman nests the
+    node in ``libpod-<id>.scope/container`` (docker in
+    ``docker-<id>.scope``), and an ancestor bounds it as much as its own
+    level, so the container's host cgroup is resolved from its init pid and
+    every level is read (a level without the pids controller bounds
+    nothing). When the host path cannot be resolved (a remote runtime) only
+    the inner level counts. The stored inspect value is never consulted:
+    podman 4.9 applies ``podman update --pids-limit`` to the live cgroup but
+    keeps reporting the creation value (#1370), so the cgroups are the
+    authority and inspect stays metadata."""
+    levels = {'container': _cgroup(run, provider, node, 'pids.max')}
+    pid = _command(run, [provider, 'inspect', '--format', PID_FORMAT, node]).stdout.strip()
+    relative = ''
+    if pid.isdigit():
+        try:
+            relative = next((line.split('::', 1)[1].strip('/') for line in
+                             (proc / pid / 'cgroup').read_text().splitlines() if line.startswith('0::')), '')
+        except OSError:
+            relative = ''
+    parts = [part for part in relative.split('/') if part]
+    if parts:
+        for depth in range(len(parts) + 1):
+            name = '/'.join(parts[:depth]) or '/'
+            try:
+                levels[name] = (cgroup_root.joinpath(*parts[:depth]) / 'pids.max').read_text().strip()
+            except FileNotFoundError:
+                pass
+    bounded = [_pids_value(value) for value in levels.values()]
+    effective = min(v for v in bounded if v is not None) if any(v is not None for v in bounded) else None
+    return {'effective': effective, 'levels': levels}
 
 
 def target_limit(current, want):
@@ -222,21 +274,23 @@ def target_limit(current, want):
     return want['pidsLimit']
 
 
-def effective_limit(run, provider, cluster, kind, env, want, names=None):
+def effective_limit(run, provider, cluster, kind, env, want, names=None,
+                    cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
     """The smallest pid limit the nodes will have after reconciliation, which
-    is what the pid budget must be checked against."""
+    is what the pid budget must be checked against. The live cgroups decide:
+    a larger limit that inspect forgot to record (podman 4.9) is kept."""
     if names is None:
         names = _command(run, [kind, 'get', 'nodes', '--name', cluster], env=env, check=True).stdout.split()
     if not names:
         raise ValueError('The kind cluster has no nodes')
-    return min(target_limit(inspect(run, provider, name)['pidsLimit'], want) for name in names)
+    return min(target_limit(live_pids(run, provider, name, cgroup_root, proc)['effective'], want) for name in names)
 
 
-def lowers_limit(run, provider, names, want):
-    """Whether reconciling would lower any node's pid limit (an unlimited
-    node counts as lowered)."""
+def lowers_limit(run, provider, names, want, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
+    """Whether reconciling would lower any node's live pid limit (an
+    unlimited node counts as lowered)."""
     for name in names:
-        current = inspect(run, provider, name)['pidsLimit']
+        current = live_pids(run, provider, name, cgroup_root, proc)['effective']
         if current is None or target_limit(current, want) < current:
             return True
     return False
@@ -259,27 +313,30 @@ def admitted_pods_fit(run, kubectl, node, target):
     return required
 
 
-def apply(run, provider, cluster, node, want):
+def apply(run, provider, cluster, node, want, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
     """Set the node container's limits, idempotently, and verify them.
 
     Only a container labelled as a node of this kind cluster is changed. The
     pid limit is reconciled to the desired value, except that a default (no
     --node-pids-limit) never lowers a larger limit already set, like omitted
-    memory and CPU caps, which are left as they are. Lowering a pid limit or
-    memory cap requires the node's current use plus 10% to fit below it. A
-    stored value whose live cgroup differs (drift) is applied again; the pid
+    memory and CPU caps, which are left as they are. Lowering a live pid
+    limit or memory cap requires the node's current use plus 10% to fit
+    below it. The live cgroups, not the stored inspect values, decide what
+    the node has and whether the change took: podman 4.9 applies
+    ``podman update`` to the cgroup but keeps reporting the creation value
+    in inspect (#1370), so a stale stored value neither forces a refusal nor
+    fails verification, and a wrong effective limit does fail it. The pid
     limit is always written, because podman nests the node's cgroup
-    (libpod-<id>.scope/container) and the live value read inside the node is
-    only the inner level, while an update rewrites both.
+    (libpod-<id>.scope/container) and an update rewrites both levels.
     """
     current = inspect(run, provider, node)
     if current['cluster'] != cluster:
         raise ValueError('Kind node container ownership mismatch: ' + node)
-    target = target_limit(current['pidsLimit'], want)
+    before = live_pids(run, provider, node, cgroup_root, proc)
+    target = target_limit(before['effective'], want)
     args = []
-    live = _cgroup(run, provider, node, 'pids.max')
-    changed = current['pidsLimit'] != target or live != str(target)
-    if current['pidsLimit'] is None or current['pidsLimit'] > target or live == 'max' or (live.isdigit() and int(live) > target):
+    changed = before['effective'] != target
+    if before['effective'] is None or before['effective'] > target:
         used = int(_cgroup(run, provider, node, 'pids.current'))
         if used * HEADROOM >= target:
             raise ValueError('Node %s runs %d pids; refusing to lower its pid limit to %d without 10%% headroom'
@@ -298,16 +355,40 @@ def apply(run, provider, cluster, node, want):
     changed = changed or len(args) > 2
     _command(run, [provider, 'update', *args, node], check=True)
     observed = inspect(run, provider, node)
-    cgroup = _cgroup(run, provider, node, 'pids.max')
-    if (observed['pidsLimit'] != target or cgroup != str(target)
-            or (want.get('memory') and observed['memory'] != want['memory'])
-            or (want.get('cpus') and observed['cpus'] != want['cpus'])):
-        raise ValueError('The node container %s did not apply its resource limits' % node)
-    return {'node': node, 'pidsLimit': observed['pidsLimit'], 'memory': observed['memory'],
-            'cpus': observed['cpus'], 'changed': changed}
+    after = live_pids(run, provider, node, cgroup_root, proc)
+    problems = []
+    if after['effective'] != target:
+        problems.append('pids limit %d wanted; the live cgroups read %s while inspect metadata reports %s'
+                        % (target, ', '.join('%s=%s' % level for level in after['levels'].items()),
+                           observed['pidsLimit']))
+    if want.get('memory') and observed['memory'] != want['memory']:
+        problems.append('memory %d wanted; inspect metadata reports %s' % (want['memory'], observed['memory']))
+    if want.get('cpus') and observed['cpus'] != want['cpus']:
+        problems.append('cpus %g wanted; inspect metadata reports %s' % (want['cpus'], observed['cpus']))
+    if problems:
+        raise ValueError('The node container %s did not apply its resource limits (%s)' % (node, '; '.join(problems)))
+    return {'node': node, 'pidsLimit': after['effective'], 'inspectPidsLimit': observed['pidsLimit'],
+            'memory': observed['memory'], 'cpus': observed['cpus'], 'changed': changed}
 
 
-def validate_options(args, cgroup_root=Path('/sys/fs/cgroup')):
+def create_env(env, provider, directory, want):
+    """The environment for ``kind create cluster``: on podman, a scoped
+    containers.conf selected through ``CONTAINERS_CONF_OVERRIDE`` so the node
+    containers are created with the requested pid limit.
+
+    Podman 4.9 applies ``podman update --pids-limit`` to the live cgroup but
+    keeps reporting the creation value in inspect (#1370), and an existing
+    node keeps its creation value, so a new cluster is created with the
+    limit rather than only updated to it later. The file sets only
+    pids_limit; the rest of the containers.conf chain still applies."""
+    if provider != 'podman' or not want:
+        return env
+    path = Path(directory) / 'kind-containers.conf'
+    path.write_text('[containers]\npids_limit = %d\n' % want['pidsLimit'])
+    return dict(env, CONTAINERS_CONF_OVERRIDE=str(path))
+
+
+def validate_options(args, cgroup_root=CGROUP_ROOT):
     """Node resource options apply to kind installations only, before any
     effect; local and sandbox refuse a cgroup v1 host here, before host
     prerequisites or cluster creation."""
@@ -322,13 +403,13 @@ def validate_options(args, cgroup_root=Path('/sys/fs/cgroup')):
     return None
 
 
-def require_cgroup_v2(root=Path('/sys/fs/cgroup')):
+def require_cgroup_v2(root=CGROUP_ROOT):
     """The pid, memory and CPU limits are verified through cgroup v2 files."""
     if not (root / 'cgroup.controllers').exists():
         raise ValueError('kind node resource limits need a cgroup v2 host; this host uses cgroup v1')
 
 
-def apply_cluster(run, provider, cluster, kind, env, want, nodes=None, cgroup_root=Path('/sys/fs/cgroup')):
+def apply_cluster(run, provider, cluster, kind, env, want, nodes=None, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
     """Apply the node resources to every node of the cluster.
 
     Every node gets the pid limit. The optional memory and CPU caps go to the
@@ -344,8 +425,8 @@ def apply_cluster(run, provider, cluster, kind, env, want, nodes=None, cgroup_ro
     else:
         names = [nodes['controlPlane']] + nodes['workers']
     uncapped = dict(want, memory=None, cpus=None)
-    return [apply(run, provider, cluster, node, uncapped if nodes['workers'] and node == nodes['controlPlane'] else want)
-            for node in sorted(names)]
+    return [apply(run, provider, cluster, node, uncapped if nodes['workers'] and node == nodes['controlPlane'] else want,
+                  cgroup_root, proc) for node in sorted(names)]
 
 
 # Multi-node topology (--workers). Workers run every sandboxed and CI pod; the

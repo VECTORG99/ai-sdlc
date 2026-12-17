@@ -1718,7 +1718,8 @@ def _main(argv, stack):
                 config = state / 'kind-cluster.yaml'
                 config.write_text(kind_nodes.cluster_config(args.workers, shared_dir))
             run([kind, 'create', 'cluster', '--name', args.cluster, '--config', config,
-                 '--kubeconfig', kubeconfig, '--wait', args.timeout], env=env)
+                 '--kubeconfig', kubeconfig, '--wait', args.timeout],
+                env=kind_nodes.create_env(env, provider, state, node_resources))
         run([kind, 'export', 'kubeconfig', '--name', args.cluster, '--kubeconfig', kubeconfig], env=env)
         kubeconfig.chmod(0o600)
         kubectl = [binaries['kubectl'], '--kubeconfig', kubeconfig, '--context', kube_context]
@@ -1779,7 +1780,7 @@ def _main(argv, stack):
         if args.command == 'local':
             tekton_quotas = quotas
         for worker in nodes['workers']:
-            current = kind_nodes.inspect(run, provider, worker)['pidsLimit']
+            current = kind_nodes.live_pids(run, provider, worker)['effective']
             target = kind_nodes.target_limit(current, node_resources)
             if current is None or target < current:
                 kind_nodes.admitted_pods_fit(run, kubectl, worker, target)

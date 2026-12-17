@@ -207,6 +207,21 @@ podman 5.8.9 on cgroup v2: after `podman update --pids-limit 8192 --memory 6g
 4 CPUs. A kind node is not restarted with the host, so after a host reboot the
 next `./install.sh local` reconciles the limits anyway.
 
+Podman 4.9 (the Ubuntu 24.04 package) is the exception: `podman update
+--pids-limit` rewrites the live cgroup but `podman inspect` keeps reporting
+the creation value (#1370). The stored field is therefore treated as
+metadata only — reconciliation decides on the *effective live* limit, the
+smallest `pids.max` across the node's nested cgroups (podman nests the node
+in `libpod-<id>.scope/container`), resolved on the host from the
+container's init pid through `/proc/<pid>/cgroup`. A stale inspect value
+neither forces a refusal nor fails verification; a wrong effective limit
+does fail it, and the error names both the cgroup levels and the inspect
+value. To keep the stored value right from the start, a new cluster is
+created with a scoped containers.conf (`pids_limit`) selected through
+`CONTAINERS_CONF_OVERRIDE` for the `kind create cluster` call — the
+confirmed workaround for that runtime. An already-created node keeps
+whatever inspect recorded.
+
 ## Dependent bounds
 
 The values that depend on the node limit follow it instead of numbers sized
