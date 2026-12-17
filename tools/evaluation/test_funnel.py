@@ -86,6 +86,14 @@ class Summary(unittest.TestCase):
         self.assertEqual(stops['other']['count'], 1)
         self.assertEqual(stops['already-satisfied']['count'], 1)
 
+    def test_a_held_flow_is_in_progress_and_counted_in_its_class(self):
+        f = funnel.summarize([{'state': 'held', 'class': 'repository-not-ready', 'phase': 'early'}, {'state': 'delivered'}])
+        self.assertEqual((f['dispatched'], f['inProgress'], f['held'], f['stopped'], f['decided'], f['earlyStops']), (2, 1, 1, 0, 1, 0))
+        stops = {s['class']: s for s in f['stops']}
+        self.assertEqual((stops['repository-not-ready']['held'], stops['repository-not-ready']['count'], stops['repository-not-ready']['early'],
+                          stops['repository-not-ready']['phase']), (1, 0, 0, 'early'))
+        self.assertEqual(sum(s['count'] for s in f['stops'] if not s['resolved']), f['stopped'])
+
     def test_empty(self):
         f = funnel.summarize([])
         self.assertEqual((f['dispatched'], f['rate'], f['decidedRate'], f['earlyShare']), (0, None, None, None))
@@ -115,6 +123,20 @@ class ReportRows(unittest.TestCase):
         self.assertEqual(eval_report.funnel_row('in-progress', 'battery', self.battery(), None)['state'], 'in-progress')
         self.assertEqual(eval_report.funnel_row('incomplete', None, self.battery(), None)['state'], 'incomplete')
         self.assertIsNone(eval_report.funnel_row('not-triggered', None, None, None))
+
+    def test_a_held_in_progress_row(self):
+        held = {'outcome': 'in-progress', 'funnel': {'class': 'repository-not-ready', 'phase': 'early', 'held': True, 'detail': 'baseline-red'}}
+        self.assertEqual(eval_report.funnel_row('in-progress', 'console', None, held),
+                         {'state': 'held', 'class': 'repository-not-ready', 'phase': 'early', 'costMs': None, 'source': 'console'})
+        self.assertEqual(eval_report.funnel_row('in-progress', 'console', None, {'funnel': {'held': False}})['state'], 'in-progress')
+        # With a battery trial, only a hold observed in its last attempt is
+        # the trial's.
+        battery = {'lastStartedAt': '2026-12-02T00:00:00Z'}
+        stale = dict(held, decidedAt='2026-12-01T00:00:00Z')
+        self.assertEqual(eval_report.funnel_row('in-progress', 'battery', battery, stale)['state'], 'in-progress')
+        fresh = dict(held, decidedAt='2026-12-02T01:00:00Z')
+        self.assertEqual(eval_report.funnel_row('in-progress', 'battery', battery, fresh)['state'], 'held')
+        self.assertEqual(funnel.class_of('admission-refused', 'intake', 'repository-not-ready'), ('repository-not-ready', 'early'))
 
     def test_a_stopped_row_is_always_a_stop(self):
         # A console document without funnel views (an older console): the

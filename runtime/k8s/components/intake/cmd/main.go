@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/os-santiago/ai-sdlc/runtime/k8s/internal/forge"
@@ -20,6 +21,12 @@ import (
 // repository (docs/operations/repository-lanes.md). It is on by default.
 func concurrentLanes() bool { return os.Getenv("AI_SDLC_INTAKE_CONCURRENT_LANES") == "true" }
 
+// repositoryReadiness reports whether the repository readiness gate is on
+// (docs/operations/repository-readiness.md). It is on by default; "off"
+// turns it off. It never holds a repository whose manifest declares no
+// repository-tests verification and no maven-build-test tool.
+func repositoryReadiness() bool { return os.Getenv("AI_SDLC_INTAKE_REPOSITORY_READINESS") != "off" }
+
 // holdLines are the bounded log lines of a scan's repository lane holds: one
 // line per hold that began in this scan (a renewed hold is not logged again)
 // and one line when the lane check could not run. They name issue numbers
@@ -27,9 +34,23 @@ func concurrentLanes() bool { return os.Getenv("AI_SDLC_INTAKE_CONCURRENT_LANES"
 func holdLines(result intake.ScanResult) []string {
 	var lines []string
 	for _, h := range result.Holds {
-		if h.Fresh {
-			lines = append(lines, fmt.Sprintf("intake held issue #%d: %s (lane of issue #%d is not terminal)", h.Issue, store.LaneHoldReason, h.Blocker))
+		if !h.Fresh {
+			continue
 		}
+		if h.Reason == store.LaneHoldNotReady {
+			lines = append(lines, fmt.Sprintf("intake held issue #%d: %s cause=%s (base revision %s)", h.Issue, store.LaneHoldNotReady, h.Cause, h.Base))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("intake held issue #%d: %s (lane of issue #%d is not terminal)", h.Issue, store.LaneHoldReason, h.Blocker))
+	}
+	for _, w := range result.ReadinessWarnings {
+		lines = append(lines, fmt.Sprintf("warning: intake recorded issue #%d without a ready repository: %s (base revision %s)", w.Issue, w.Warning, w.Base))
+	}
+	for _, r := range result.ReadinessInherited {
+		lines = append(lines, fmt.Sprintf("intake recorded issue #%d: readiness-inherited from base revision %s (base revision %s is still checked)", r.Issue, r.Inherited, r.Base))
+	}
+	if result.ReadinessUnavailable > 0 {
+		lines = append(lines, fmt.Sprintf("warning: intake repository readiness gate unavailable; recorded %d issue transitions without it", result.ReadinessUnavailable))
 	}
 	if result.HoldReleaseFailed {
 		lines = append(lines, "warning: intake could not release repository lane holds it no longer renews; the next complete scan retries")
@@ -109,6 +130,17 @@ func main() {
 		if concurrent {
 			log.Print("intake records concurrent lanes: one lane per repository is off")
 		}
+		gate := repositoryReadiness()
+		if !gate {
+			log.Print("intake repository readiness gate is off")
+		}
+		// The base-branch head's readiness is requested at start, so the
+		// doctor has a result after install or restore, then every
+		// intake.ReadinessRefresh only while the previous scan recorded or
+		// held an issue (one forge call each): a quiet repository spends no
+		// CI on a base branch that moves.
+		var headRequested time.Time
+		active, headFailed := false, false
 		stop := bootstrap.Periodic(5*time.Second, func(ctx context.Context) {
 			current, _, err := component.Authority()
 			if err != nil || current.Freeze {
@@ -119,12 +151,31 @@ func main() {
 				log.Print("intake credential unavailable")
 				return
 			}
-			poller := intake.Poller{DB: component.DB, Config: config, Source: client, Authority: component.Authority, ConcurrentLanes: concurrent}
+			poller := intake.Poller{DB: component.DB, Config: config, Source: client, Authority: component.Authority, ConcurrentLanes: concurrent, Readiness: gate}
+			// A failed request is retried at the next refresh even while
+			// the repository is quiet; the request is bounded so a blocked
+			// journal or forge never delays the scan.
+			if gate && intake.HeadReadinessDue(headRequested, time.Now(), active || headFailed) {
+				headRequested = time.Now()
+				headCtx, cancel := context.WithTimeout(ctx, headReadinessTimeout)
+				r, err := poller.RequestHeadReadiness(headCtx)
+				cancel()
+				headFailed = err != nil && !errors.Is(err, intake.ErrReadinessNotApplicable)
+				if line := headReadinessLine(r, err); line != "" {
+					log.Print(line)
+				}
+			}
 			result, err := poller.PollScan(ctx, time.Now())
+			active = result.Recorded > 0 || len(result.Holds) > 0
 			for _, line := range holdLines(result) {
 				log.Print(line)
 			}
 			metrics.IntakeLaneCheckUnavailable(result.LaneCheckUnavailable)
+			for _, w := range result.ReadinessWarnings {
+				metrics.IntakeReadinessFailOpen(w.Warning, 1)
+			}
+			metrics.IntakeReadinessFailOpen("gate-unavailable", result.ReadinessUnavailable)
+			metrics.IntakeReadinessInherited(len(result.ReadinessInherited))
 			if err != nil {
 				failing = true
 				log.Print(scanIncompleteLine(err))
@@ -140,7 +191,15 @@ func main() {
 			if result.HoldReleaseFailed {
 				metrics.IntakeHoldReleaseFailed()
 			} else {
-				metrics.IntakeHeld(store.LaneHoldReason, result.Held)
+				// Every active hold was renewed by this complete scan (the
+				// others were released), so its holds count them by reason.
+				byReason := map[string]int{}
+				for _, h := range result.Holds {
+					byReason[h.Reason]++
+				}
+				for _, reason := range metrics.IntakeHoldReasons {
+					metrics.IntakeHeld(reason, byReason[reason])
+				}
 			}
 			n := result.Recorded
 			if failing {
@@ -157,4 +216,32 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// headReadinessTimeout bounds the proactive request of the base-branch
+// head's readiness (one forge call and one journal transaction), so the scan
+// that follows it always runs.
+const headReadinessTimeout = 30 * time.Second
+
+// headReadinessLine is the log line of the proactive readiness request of
+// the base-branch head, or "" when readiness does not apply. It names the
+// base revision and the record's fixed state and cause only, and
+// effective=<cause> when the record is not not-ready itself but its
+// effective result is a not-ready cause (a re-check in flight, or one that
+// ended in error): issues stay held under it.
+func headReadinessLine(r store.Readiness, err error) string {
+	switch {
+	case errors.Is(err, intake.ErrReadinessNotApplicable):
+		return ""
+	case err != nil:
+		return "warning: intake could not request the base-branch head's repository readiness; the next refresh retries"
+	}
+	line := "intake repository readiness of base revision " + r.BaseRevision + ": " + r.State
+	if r.Cause != "" {
+		line += " cause=" + r.Cause
+	}
+	if r.State != store.ReadinessNotReady && slices.Contains(store.ReadinessCauses, r.EffectiveResult) {
+		line += " effective=" + r.EffectiveResult
+	}
+	return line
 }

@@ -100,7 +100,7 @@
   // are the server's closed set (funnel.go); the page only labels them.
   const FUNNEL_CLASSES = ['already-satisfied', 'admission-refused', 'probe-refused', 'not-started', 'generation-no-change',
     'baseline-passes-unconfirmed', 'generation-stopped', 'verification-refused', 'repair-stopped', 'review-rejected', 'criterion-conflict',
-    'publication-refused', 'merge-refused', 'quarantined', 'other'];
+    'publication-refused', 'merge-refused', 'quarantined', 'repository-not-ready', 'other'];
   const FUNNEL_STAGES = ['admitted', 'probed', 'generated', 'verified', 'reviewed', 'merged', 'delivered'];
   function funnelClassLabel(c, t) { return t('fx.dfn.c.' + (FUNNEL_CLASSES.indexOf(c) >= 0 ? c : 'other')); }
   // The funnel's headline: resolved over dispatched, the rate over decided
@@ -111,7 +111,7 @@
       e: pct(f.earlyShare), a: f.earlyStops, b: f.earlyStops + f.lateStops, c: dur(f.lateCostMs) });
   }
   // The funnel's stop rows worth a line: classes with at least one stop.
-  function funnelStops(f) { return ((f && f.stops) || []).filter((s) => s.count > 0); }
+  function funnelStops(f) { return ((f && f.stops) || []).filter((s) => s.count > 0 || s.held > 0); }
   // The funnel to show: the chosen repository's, else the total.
   function funnelFor(funnels, repository) {
     if (!funnels) return null;
@@ -264,7 +264,7 @@
       const th = el('th', null, funnelClassLabel(s.class, t) + (s.resolved ? ' · ' + t('fx.dfn.resolved') : ''), tr);
       th.scope = 'row';
       el('td', s.phase === 'early' ? 'fx-dfn-early' : '', t('fx.dfn.p.' + s.phase), tr);
-      el('td', 'num', String(s.count), tr);
+      el('td', 'num', String(s.count) + (s.held ? ' · ' + t('fx.dfn.held', { n: s.held }) : ''), tr);
       el('td', 'num fx-dfn-early', String(s.early), tr);
       el('td', 'num', String(s.late), tr);
       el('td', 'num', dur(s.costTotalMs) + ' · p50 ' + dur(s.costP50Ms), tr);

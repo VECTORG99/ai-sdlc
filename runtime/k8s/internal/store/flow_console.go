@@ -88,7 +88,7 @@ var flowConsoleColumns = map[string][]string{
 	// Intake lane holds (0072): which issue the intake holds, why (the
 	// bounded reason), since when, when it last renewed the hold and when
 	// it released it. The blocking issue is never granted.
-	"intake_lane_holds": {"repository", "issue_number", "reason", "held_since", "observed_at", "released_at"},
+	"intake_lane_holds": {"repository", "issue_number", "reason", "cause", "held_since", "observed_at", "released_at"},
 }
 
 // flowConsoleOptionalTables are read only when the console holds their
@@ -148,6 +148,9 @@ type FlowIntakeHold struct {
 	Repository string
 	Issue      int
 	Reason     string
+	// Cause is a readiness hold's cause (migration 0078): checking, or a
+	// definitive readiness cause; empty for a lane hold.
+	Cause      string
 	HeldSince  time.Time
 	ObservedAt time.Time
 	// ReleasedAt is set once the hold ended (the issue was recorded, or a
@@ -531,11 +534,11 @@ func (r *flowReader) intake(j *FlowJournal) {
 // held issue has no other row, so a hold that began long ago but still waits
 // stays visible. A released hold is read so the console closes its wait.
 func (r *flowReader) intakeHolds(j *FlowJournal) {
-	r.query(`SELECT repository,issue_number,reason,held_since,observed_at,released_at FROM intake_lane_holds
+	r.query(`SELECT repository,issue_number,reason,cause,held_since,observed_at,released_at FROM intake_lane_holds
  WHERE (released_at IS NULL AND observed_at>=$1) OR released_at>=$1 ORDER BY held_since DESC LIMIT $2`, func(rows *sql.Rows) error {
 		var v FlowIntakeHold
 		var released sql.NullTime
-		if err := rows.Scan(&v.Repository, &v.Issue, &v.Reason, &v.HeldSince, &v.ObservedAt, &released); err != nil {
+		if err := rows.Scan(&v.Repository, &v.Issue, &v.Reason, &v.Cause, &v.HeldSince, &v.ObservedAt, &released); err != nil {
 			return err
 		}
 		if released.Valid {
@@ -700,8 +703,9 @@ func (r *flowReader) verdicts(query string, target *[]FlowVerdict) {
 }
 
 // optionalTables reports which optional journals the console may read: the
-// table exists, the role holds SELECT on every granted column, and the
-// observer's row-security policy exists.
+// table exists with every granted column (a schema older than the column's
+// migration skips the table instead of failing the read), the role holds
+// SELECT on each, and the observer's row-security policy exists.
 func (r *flowReader) optionalTables() map[string]bool {
 	out := map[string]bool{}
 	for _, table := range flowConsoleOptionalTables {
@@ -711,7 +715,8 @@ func (r *flowReader) optionalTables() map[string]bool {
 		var ok bool
 		// The grant alone is not enough: without the 0047 policy, forced row
 		// security would hide every row and the journal would look empty.
-		err := r.tx.QueryRowContext(r.ctx, `SELECT COALESCE(bool_and(has_column_privilege(to_regclass($1),c,'SELECT')),false)
+		err := r.tx.QueryRowContext(r.ctx, `SELECT COALESCE(bool_and(CASE WHEN EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass($1) AND attname=c AND attnum>0 AND NOT attisdropped)
+  THEN has_column_privilege(to_regclass($1),c,'SELECT') ELSE false END),false)
  AND EXISTS(SELECT 1 FROM pg_policy WHERE polrelid=to_regclass($1) AND polname='flow_console_reader') FROM unnest(string_to_array($2,',')) c`,
 			"public."+table, strings.Join(flowConsoleColumns[table], ",")).Scan(&ok)
 		if err != nil {
