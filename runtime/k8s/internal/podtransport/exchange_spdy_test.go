@@ -436,6 +436,9 @@ func TestSPDYFallbackHappensOnlyOnceAndOnlyForARefusedUpgrade(t *testing.T) {
 		permission      bool
 		upgradeRefusal  bool
 		refusedRecorded bool
+		// transient: a throttled or unavailable API server is an interrupted
+		// exchange (transportError "exec"), never a plain transport fault.
+		transient bool
 	}{
 		"websocket-capable": {server: &fallbackServer{
 			websocket: func(_ *http.Request, conn *websocket.Conn) {
@@ -453,16 +456,28 @@ func TestSPDYFallbackHappensOnlyOnceAndOnlyForARefusedUpgrade(t *testing.T) {
 		"websocket-dropped-after-upgrade": {server: &fallbackServer{
 			websocket: func(_ *http.Request, conn *websocket.Conn) { conn.NetConn().Close() },
 			spdy:      statusExit,
-		}, ws: 1},
+		}, ws: 1, transient: true},
 		"websocket-forbidden-status": {server: &fallbackServer{websocketStatusCode: 403, spdy: statusExit}, ws: 1, permission: true},
 		"websocket-not-found-status": {server: &fallbackServer{websocketStatusCode: 404, spdy: statusExit}, ws: 1},
-		"websocket-unavailable":      {server: &fallbackServer{websocketStatusCode: 503, spdy: statusExit}, ws: 1},
+		"websocket-unavailable":      {server: &fallbackServer{websocketStatusCode: 503, spdy: statusExit}, ws: 1, transient: true},
 		"spdy-dropped-after-upgrade": {server: &fallbackServer{spdy: func(e *spdyExchange) {
 			e.stdout.Write([]byte("partial"))
 			e.stdout.Reset()
 		}}, ws: 1, spdy: 1, refusedRecorded: true},
 		"spdy-refused":   {server: &fallbackServer{}, ws: 1, spdy: 1, upgradeRefusal: true},
 		"spdy-forbidden": {server: &fallbackServer{spdyStatus: func(w http.ResponseWriter) { unavailableExec(w, 403, "Forbidden") }}, ws: 1, spdy: 1, permission: true},
+		// k8s.io/streaming (1.36+) no longer decodes a refused upgrade's
+		// Status; the exchange does (#1382). A Status other than Forbidden is
+		// not a permission refusal, and a 403 without a Status is a refused
+		// upgrade, as before.
+		"spdy-not-found-status": {server: &fallbackServer{spdyStatus: func(w http.ResponseWriter) { unavailableExec(w, 404, "NotFound") }}, ws: 1, spdy: 1},
+		"spdy-unavailable":      {server: &fallbackServer{spdyStatus: func(w http.ResponseWriter) { unavailableExec(w, 503, "ServiceUnavailable") }}, ws: 1, spdy: 1, transient: true},
+		"spdy-throttled":        {server: &fallbackServer{spdyStatus: func(w http.ResponseWriter) { unavailableExec(w, 429, "TooManyRequests") }}, ws: 1, spdy: 1, transient: true},
+		"spdy-forbidden-plain": {server: &fallbackServer{spdyStatus: func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte("forbidden"))
+		}}, ws: 1, spdy: 1, upgradeRefusal: true},
 	}
 	for kind, c := range cases {
 		t.Run(kind, func(t *testing.T) {
@@ -479,6 +494,10 @@ func TestSPDYFallbackHappensOnlyOnceAndOnlyForARefusedUpgrade(t *testing.T) {
 			}
 			if c.permission != errors.Is(err, ErrPermission) {
 				t.Fatalf("permission refusal %v", err)
+			}
+			var failed transportError
+			if transient := errors.As(err, &failed) && failed.cause == "exec"; c.transient != transient {
+				t.Fatalf("transient %v: got %v", c.transient, err)
 			}
 			if c.upgradeRefusal != (helperStep(err) == "helper-upgrade") {
 				t.Fatalf("got %v, step %q", err, helperStep(err))
