@@ -148,6 +148,28 @@ func TestArchiveLocationRejectsScopeAndURLConfusion(t *testing.T) {
 	}
 }
 
+func TestArchiveLocationAcceptsCanonicalRepositoryCasing(t *testing.T) {
+	c, _ := New("technicalbridge/databridge", "")
+	for _, kind := range []string{"legacy.tar.gz", "tar.gz"} {
+		if _, err := c.archiveLocation("https://codeload.github.com/TechnicalBridge/DataBridge/"+kind+"/"+testSHA, testSHA); err != nil {
+			t.Fatalf("canonical-cased %s redirect rejected: %v", kind, err)
+		}
+	}
+	// Only ASCII case may differ: the archive kind, the pinned SHA and the
+	// repository identity itself still match exactly.
+	for _, location := range []string{
+		"https://codeload.github.com/TechnicalBridge/DataBridge/TAR.GZ/" + testSHA,
+		"https://codeload.github.com/TechnicalBridge/DataBridge/legacy.tar.gz/" + strings.ToUpper(testSHA),
+		"https://codeload.github.com/TechnicalBridge/OtherBridge/legacy.tar.gz/" + testSHA,
+		"https://codeload.github.com/Technical/DataBridge/tar.gz/" + testSHA,
+		"https://codeload.github.com/TechnicalBridge/DataBridges/tar.gz/" + testSHA,
+	} {
+		if _, err := c.archiveLocation(location, testSHA); err == nil {
+			t.Fatal("unsafe redirect accepted")
+		}
+	}
+}
+
 func TestArchiveHTTPDeadlineAndTLSVerification(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer server.Close()

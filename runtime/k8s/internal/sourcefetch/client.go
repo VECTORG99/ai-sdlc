@@ -60,8 +60,21 @@ func (c *Client) archiveLocation(location, sha string) (string, error) {
 	if err != nil {
 		return "", ErrSource
 	}
-	if u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil || u.Fragment != "" || u.RawPath != "" ||
-		(u.Path != "/"+c.repository+"/legacy.tar.gz/"+sha && u.Path != "/"+c.repository+"/tar.gz/"+sha) {
+	if u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil || u.Fragment != "" || u.RawPath != "" {
+		return "", ErrSource
+	}
+	// GitHub answers with the repository's canonical casing while a registered
+	// name may be lowercase; owner and repository names are case-insensitive,
+	// so only that segment folds. The archive kind and pinned SHA must match
+	// exactly.
+	matched := false
+	for _, suffix := range []string{"/legacy.tar.gz/" + sha, "/tar.gz/" + sha} {
+		if prefix, ok := strings.CutSuffix(u.Path, suffix); ok && strings.EqualFold(prefix, "/"+c.repository) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return "", ErrSource
 	}
 	// GitHub's private archive ticket may appear in this query. Keep it only in
