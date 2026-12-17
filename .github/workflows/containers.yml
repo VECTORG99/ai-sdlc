@@ -55,7 +55,7 @@ jobs:
           buildkitd-config: .github/buildkitd.toml
       - name: Authenticate to Quay for trusted publication
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/'))
-        uses: docker/login-action@d0b8297dd55199249f38268efae35fcb03f75aab
+        uses: docker/login-action@15293208dda6d3575e67b9dd50cd00fe0c534a3c
         with:
           registry: quay.io
           username: ${{ secrets.QUAY_ROBOT_USERNAME }}
