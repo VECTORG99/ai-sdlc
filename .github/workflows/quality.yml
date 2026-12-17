@@ -137,8 +137,8 @@ jobs:
         if: always()
         with:
           name: build-admission-typecheck-${{ matrix.apiserver }}
-          path: ${{ runner.temp }}/admission-typecheck/
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/admission-typecheck/report.json
+          if-no-files-found: error
   codex-wrapper-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 5
