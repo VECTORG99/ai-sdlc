@@ -1809,6 +1809,15 @@ class OutputTests(unittest.TestCase):
         yield header + '? "name"\n    : Unit', 'explicit mapping key'
         yield header + 'name: Unit\n    strategy:\n      ? "matrix"\n      : {v: [17, 21]}', 'explicit mapping key'
         yield header + f'name: {name}\n    strategy: {{fail-fast: false}}', None
+        # Anchors are defined above `on:` so PyYAML can resolve the aliases.
+        anchors = 'name: &label Unit\nenv: {V: &versions [17, 21], F: &first 17}\n'
+        for value in ('*label', '&mine Unit', '!!str Unit'):
+            yield anchors + header + f'name: {value}\n    steps: [{{run: echo ok}}]', 'anchor, alias or tag'
+        yield (anchors + header + 'name: Unit\n    strategy:\n      matrix:\n        v: *versions',
+               'anchor, alias or tag')
+        yield (anchors + header + 'name: Unit\n    strategy:\n      matrix:\n        v:\n          - *first',
+               'anchor, alias or tag')
+        yield header + "name: '*label'\n    steps: [{run: echo ok}]", None
         yield header + f'name: {name}\n      Tests', 'multiline'
 
     @unittest.skipUnless(yaml, 'PyYAML needed for the differential oracle')

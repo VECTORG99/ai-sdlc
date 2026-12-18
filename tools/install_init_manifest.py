@@ -824,11 +824,23 @@ def _unsupported_check_syntax(block):
                 continue
             if raw != key:
                 return 'a quoted or spaced %s key' % key
+            if value.lstrip().startswith(('&', '*', '!')):
+                return 'a YAML anchor, alias or tag on the %s key' % key
             if key == 'name':
                 # Job blocks already omit blank lines and comments.
                 following = lines[index + 1] if index + 1 < len(lines) else ''
                 if value.lstrip().startswith(('>', '|')) or len(following) - len(following.lstrip(' ')) > level:
                     return 'a multiline job name (plain or block scalar)'
+    # Matrix values are expanded into contexts: node properties there change
+    # the resolved values, so refuse them at any depth.
+    for line in _child(_child(block, 'strategy'), 'matrix'):
+        body = line.strip()
+        while body.startswith('- '):
+            body = body[2:].lstrip()
+        _, colon, value = body.partition(':')
+        for token in (value if colon else body, body):
+            if token.lstrip().startswith(('&', '*', '!')):
+                return 'a YAML anchor, alias or tag in the matrix'
     return None
 
 
