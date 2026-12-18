@@ -35,8 +35,9 @@ APT_USE = re.compile(r'\bapt-get\b|\bapt\s+(?:install|update|upgrade|dist-upgrad
 COMMAND_END = re.compile(r'&&|\|\||[;|\n]')
 INLINE_OPTION = re.compile(r'-(?:o|option)[=\s]*["\']?\s*' + RETRY)
 APT_CONF = re.compile(r'apt\.conf')  # apt.conf and apt.conf.d
+ZERO_VALUE = re.compile(r'''\s*=?\s*["'\\]*0+(?!\d)''')  # the value right after Acquire::Retries
 IMAGE_NAME = re.compile(r'containerfile|dockerfile', re.IGNORECASE)
-SKIP_DIRS = {'.git', '.devin-worktrees'}
+SKIP_DIRS = {'.git', '.devin-worktrees', 'node_modules', 'vendor'}
 WORKFLOWS = '.github/workflows'
 ACTIONS = '.github/actions'
 
@@ -55,7 +56,9 @@ def config_writes(body):
     inline = set()
     for match in INLINE_OPTION.finditer(body):
         inline.update(range(match.start(), match.end()))
-    return [match.start() for match in re.finditer(RETRY, body) if match.start() not in inline]
+    # A persistent write of zero retries configures nothing (#1433).
+    return [match.start() for match in re.finditer(RETRY, body)
+            if match.start() not in inline and not ZERO_VALUE.match(body, match.end())]
 
 
 def covered(body, configured, match):
@@ -91,7 +94,7 @@ def check_image_file(path, root):
     relative = path.relative_to(root).as_posix()
     findings, configured = [], False
     for number, line in logical_lines(path.read_text()):
-        if line.startswith('FROM '):
+        if re.match(r'(?i)FROM\s', line):
             configured = False
         for match in APT_USE.finditer(line):
             if not covered(line, configured, match):

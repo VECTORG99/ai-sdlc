@@ -129,6 +129,25 @@ class ContainerfileRules(unittest.TestCase):
                  'tools/script.sh': 'apt-get install curl\n'}
         self.assertEqual(findings(files), [])
 
+    def test_a_lowercase_from_stage_needs_its_own_config(self):
+        uncovered = BASE + CONFIG + INSTALL + 'from ubuntu:noble AS second\n' + INSTALL
+        found = findings({'Containerfile': uncovered})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1], 5)
+
+    def test_config_with_zero_value_is_reported_as_missing(self):
+        zero_config = "RUN printf 'Acquire::Retries \"0\";' > /etc/apt/apt.conf.d/80retries\n" + INSTALL
+        found = findings({'Containerfile': BASE + zero_config})
+        self.assertEqual(len(found), 1)
+        self.assertIn('Acquire::Retries', found[0][2])
+
+    def test_config_with_positive_value_passes(self):
+        positive_config = "RUN printf 'Acquire::Retries \"3\";' > /etc/apt/apt.conf.d/80retries\n" + INSTALL
+        self.assertEqual(findings({'Containerfile': BASE + positive_config}), [])
+        # A digit later on the line (the file name 80retries) is not the value.
+        ten = "RUN printf 'Acquire::Retries \"10\";' > /etc/apt/apt.conf.d/80retries\n" + INSTALL
+        self.assertEqual(findings({'Containerfile': BASE + ten}), [])
+
 
 class WorkflowRules(unittest.TestCase):
     def test_step_without_retries_fails(self):
