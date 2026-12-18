@@ -311,3 +311,39 @@ func TestClauseBoundariesStopCues(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoTransferDirection(t *testing.T) {
+	b, m := superHeroesBundle(), superHeroesManifest()
+	for _, x := range []string{"rest-heroes", "rest-villains"} {
+		y := "rest-heroes"
+		if x == y {
+			y = "rest-villains"
+		}
+		for _, body := range []string{
+			"Undo the change that was applied to " + x + ". Leave " + y + " alone.",
+			"Revert the patch that has been applied to " + x + ". Do not touch " + y + ".",
+			"Remove the fix that was ported to " + x + ". Keep " + y + " unchanged.",
+			"Roll back the checks that were added to " + x + ". Leave " + y + " alone.",
+			"It was applied to " + x + ". See " + y + ".",
+			"It was applied to " + x + ". Wait. " + y + " needs it.",
+			"It was applied to " + x + ". " + y + " does not need it.",
+			"It was applied to " + x + ". " + x + " needs it. See " + y + ".",
+		} {
+			p := mustBuild(t, Issue{Title: "Picture validation", Body: body}, b, m)
+			if got, d := roles(p); got != x || d != DirectionDirected || p.Valid() != nil {
+				t.Errorf("%q: got %q (%s), want %q", body, got, d, x)
+			}
+		}
+	}
+}
+
+func TestExplicitTransferNeeds(t *testing.T) {
+	b, m := superHeroesBundle(), superHeroesManifest()
+	for _, phrase := range []string{"needs", "still needs", "is missing", "lacks", "does not have", "requires"} {
+		body := "The patch was applied to rest-heroes. `rest-villains` " + phrase + " it."
+		p := mustBuild(t, Issue{Title: "Picture validation", Body: body}, b, m)
+		if got, d := roles(p); got != "rest-villains" || d != DirectionDirected || p.Valid() != nil {
+			t.Errorf("%q: got %q (%s), want rest-villains", body, got, d)
+		}
+	}
+}

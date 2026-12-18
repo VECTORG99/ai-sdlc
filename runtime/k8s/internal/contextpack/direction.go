@@ -57,7 +57,7 @@ func (s *selector) resolveModules(names []string) []string {
 // strong candidates. Reference cues mark the module to follow ("like
 // rest-villains", "following the rest-villains fix", "same approach as
 // rest-villains", "similar to", "according to", "as in", "in line with").
-// A completed transfer to a module also identifies a reference (#1343).
+// A completed transfer is a reference only with a nearby explicit need (#1343).
 var (
 	strongTargetCues = map[string]bool{"to": true, "into": true}
 	targetVerbs      = map[string]bool{"change": true, "update": true, "modify": true, "extend": true, "harden": true, "patch": true,
@@ -85,6 +85,7 @@ const (
 	cueNone = iota
 	cueStrongTarget
 	cueWeakTarget
+	cueTransfer
 	cueReference
 )
 
@@ -101,12 +102,32 @@ func cueVotes(text string, modules []string, weight int, v map[string]*votes) {
 		raw[i] = text[l[0]:l[1]]
 		toks[i] = strings.ToLower(strings.TrimPrefix(strings.TrimRight(raw[i], "./#-"), "./"))
 	}
+	// Resolve completed transfers after collecting needs, which may come
+	// before the transfer in the same sentence or follow in the next.
+	type mention struct {
+		module   string
+		sentence int
+	}
+	var transfers []mention
+	needs := make(map[int]map[string]bool)
+	sentence := 0
 	for i, tok := range toks {
+		if i > 0 && (strings.HasSuffix(raw[i-1], ".") || strings.ContainsAny(text[locs[i-1][1]:locs[i][0]], ".!?\n")) {
+			sentence++
+		}
 		for _, m := range modules {
 			if tok != strings.ToLower(m) && (!strings.Contains(m, "/") || tok != strings.ToLower(path.Base(m))) {
 				continue
 			}
+			if moduleNeeds(text, locs, toks, i) {
+				if needs[sentence] == nil {
+					needs[sentence] = make(map[string]bool)
+				}
+				needs[sentence][m] = true
+			}
 			switch cueBefore(text, locs, raw, toks, i) {
+			case cueTransfer:
+				transfers = append(transfers, mention{m, sentence})
 			case cueStrongTarget:
 				v[m].strong += weight
 			case cueWeakTarget:
@@ -116,12 +137,44 @@ func cueVotes(text string, modules []string, weight int, v map[string]*votes) {
 			}
 		}
 	}
+	for _, t := range transfers {
+		here, next := needs[t.sentence], needs[t.sentence+1]
+		if (len(here) > 0 && !here[t.module]) || (len(next) > 0 && !next[t.module]) {
+			v[t.module].reference += weight
+		} else {
+			v[t.module].strong += weight
+		}
+	}
+}
+
+// moduleNeeds requires adjacent words so punctuation cannot join clauses.
+func moduleNeeds(text string, locs [][]int, toks []string, i int) bool {
+	match := func(start int, words ...string) bool {
+		if start < 0 || start+len(words) > len(toks) {
+			return false
+		}
+		for j, w := range words {
+			if toks[start+j] != w {
+				return false
+			}
+			if j > 0 {
+				k := start + j
+				if strings.Trim(text[locs[k-1][1]:locs[k][0]], " \t`") != "" || text[locs[k-1][1]-1] == '.' {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	m := toks[i]
+	return match(i, m, "needs") || match(i, m, "still", "needs") || match(i, m, "is", "missing") ||
+		match(i, m, "lacks") || match(i, m, "does", "not", "have") || match(i, m, "requires") ||
+		match(i-3, "is", "needed", "in", m)
 }
 
 // cueBefore is the nearest cue before token i, looking at most maxCueWords
 // words back within the sentence and skipping fillers. A change verb counts
-// only right before the name, and a strong cue in a past-tense frame counts
-// as a reference unless negated.
+// only right before the name, and completed transfers are resolved by cueVotes.
 func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 	words := 0
 	for j := i - 1; j >= 0 && words < maxCueWords; j-- {
@@ -217,7 +270,7 @@ func transferCue(text string, locs [][]int, toks []string, to int) int {
 					return cueNone
 				}
 				if !scope && !qualified {
-					return cueReference
+					return cueTransfer
 				}
 			}
 			return cueStrongTarget
