@@ -841,8 +841,11 @@ def _unsupported_check_syntax(block):
         body = line.strip()
         while body.startswith('- '):
             body = body[2:].lstrip()
-        _, colon, value = body.partition(':')
-        for token in (value if colon else body, body):
+        # Only a real mapping entry (`key: value`, colon followed by a space
+        # or the end) has a value to check; `a:!b` or a quoted item is one
+        # scalar whose text may legitimately contain these characters.
+        entry = re.match(r'''([^'"\s][^:]*?):(?:\s+(.*)|$)''', body)
+        for token in (body, entry and entry[2] or ''):
             if token.lstrip().startswith(('&', '*', '!')):
                 return 'a YAML anchor, alias or tag in the matrix'
     return None
