@@ -1735,7 +1735,11 @@ class OutputTests(unittest.TestCase):
                     ('strategy: {matrix: {v: [17, 21]}}', False),
                     ('strategy :\n      matrix:\n        v: [17]', True),
                     ('strategy:\n      matrix :\n        v: [17]', True),
-                    ('strategy:\n      fail-fast: ${{ inputs.fail }}', True)):
+                    ('strategy:\n      fail-fast: ${{ inputs.fail }}', True),
+                    ('strategy: {fail-fast: "${{ !contains(github.event.pull_request.title, \'matrix:\') }}"}', True),
+                    ("strategy: {fail-fast: 'matrix: off'}", True),
+                    ('strategy: {fail-fast: false, matrix: {v: [17]}}', False),
+                    ('strategy: {"matrix": {v: [17]}}', False)):
                 with self.subTest(writer=writer, strategy=strategy), tempfile.TemporaryDirectory() as directory:
                     root = materialize({'pyproject.toml': '[project]\n',
                                         '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n    '

@@ -556,6 +556,47 @@ def _scalar(value):
     return _uncomment(value)
 
 
+def _flow_has_matrix(value):
+    """Whether an inline `strategy:` flow mapping has a top-level `matrix` key.
+    Quoted scalars and `${{ }}` expressions are skipped, so text such as
+    `fail-fast: "${{ contains(x, 'matrix:') }}"` is not mistaken for a key."""
+    value = _uncomment(value)
+    depth, key, i = 0, None, 0
+    while i < len(value):
+        char = value[i]
+        if value.startswith('${{', i):
+            end = value.find('}}', i + 3)
+            i = len(value) if end < 0 else end + 2
+            continue
+        if char in ('"', "'"):
+            end = value.find(char, i + 1)
+            if depth == 1 and key is not None and not key.strip():
+                key = value[i + 1:end if end > 0 else len(value)]
+                i = len(value) if end < 0 else end + 1
+                if value[i:].lstrip().startswith(':') and key == 'matrix':
+                    return True
+                key = None
+                continue
+            i = len(value) if end < 0 else end + 1
+            continue
+        if char in '{[':
+            depth += 1
+            if depth == 1:
+                key = ''
+        elif char in '}]':
+            depth -= 1
+        elif depth == 1 and char == ',':
+            key = ''
+        elif depth == 1 and char == ':' and key is not None:
+            if key.strip() == 'matrix':
+                return True
+            key = None
+        elif depth == 1 and key is not None:
+            key += char
+        i += 1
+    return False
+
+
 def _level(block):
     """The indentation of a block's top-level keys."""
     return min((indent for indent, _ in _significant(block)), default=0)
@@ -722,7 +763,7 @@ def _job(job_id, block):
     if why and not _child(block, 'strategy'):
         has_matrix = any(
             indent == level and line.lstrip().startswith('strategy:')
-            and re.search(r"""\bmatrix['"]?\s*:""", _uncomment(line))
+            and _flow_has_matrix(line.lstrip()[len('strategy:'):])
             for indent, line in _significant(block))
     runner = _runner(block)
     runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
