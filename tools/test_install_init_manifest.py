@@ -1726,6 +1726,63 @@ class OutOfScopeModuleTests(unittest.TestCase):
 
 
 class OutputTests(unittest.TestCase):
+    def test_implicit_windows_job_keeps_native_requirement(self):
+        files = dict(FIXTURES['python'])
+        files['.github/workflows/tests.yml'] = 'on: [pull_request]\njobs:\n  native:\n    runs-on: windows-2022\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = materialize(files, Path(directory, 'repo'))
+            manifest, notes = init.propose_manifest('example/native', root)
+            self.assertEqual(manifest['merge']['required'][0]['context'], 'native')
+            self.assertTrue(any('parity gap' in n and 'windows-2022' in n for n in notes))
+
+    def test_matrix_choice_before_writing_and_native_runner_review(self):
+        files = {
+            'pyproject.toml': '[project]\nname = "native"\n',
+            'tests/test_native.py': 'import unittest\n',
+            '.github/workflows/release.yml': """on: [pull_request]
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        target: ${{ fromJSON(needs.setup.outputs.targets) }}
+    steps:
+      - run: python -m unittest
+  package:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-14]
+""",
+            '.github/workflows/tests.yml': """on: [pull_request]
+jobs:
+  tests:
+    runs-on: "windows-latest" # native
+    steps:
+      - run: ./native.ps1
+""",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = materialize(files, Path(directory, 'repo'))
+            output = Path(directory, 'native.project.json')
+            args = ['--repository', 'example/native', '--path', str(root), '--output', str(output)]
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, '--check') as error:
+                    init.main(args)
+                self.assertFalse(output.exists())
+                self.assertFalse(init.issue_form_path(output).exists())
+                for choice in ('tests (tests.yml, windows-latest)', 'package (macos-14) (release.yml, macos-14)',
+                               'package (ubuntu-latest) (release.yml, ubuntu-latest)'):
+                    self.assertIn(choice, str(error.exception))
+                self.assertEqual(init.main(args + ['--check', 'tests']), 0)
+            self.assertEqual(json.loads(output.read_text())['merge']['required'], [{'context': 'tests', 'appID': 15368}])
+            review = Path(str(output) + '.review.md').read_text()
+            for word in ('parity gap', 'windows-latest', 'native CI', 'kind', 'Linux', 'verification.command'):
+                self.assertIn(word, review)
+            for os, gap in [('ubuntu-latest', False), ('macos-14', True)]:
+                _, notes = init.propose_manifest('example/native', root, check='package (%s)' % os)
+                self.assertEqual(any('parity gap' in note for note in notes), gap)
+
     def test_writes_manifest_and_review_notes_without_overwriting(self):
         with tempfile.TemporaryDirectory() as directory:
             root = materialize(FIXTURES['python'], Path(directory, 'repo'))

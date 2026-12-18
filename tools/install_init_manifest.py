@@ -446,6 +446,7 @@ def _workflow_jobs(root):
 
         {'id', 'workflow', 'contexts': [...check contexts...], 'runs': [...run commands...],
          'versions': {'java': ..., 'node': ...}, 'filtered': None or why,
+         'hasMatrix': whether a matrix is possible, 'runners': {context: runs-on},
          'matrix': 'none'|'expanded'|'unresolved', 'unresolved': None or why,
          'anonymousPulls': whether neither the workflow's environment nor the
          job names an image-name override or a registry login (never for a
@@ -682,10 +683,14 @@ def _check_text_ok(text):
 
 def _job(job_id, block):
     level = _level(block)
+    runner = ''
     name, reusable, escaped_name = None, False, False
     for indent, line in _significant(block):
         if indent != level:
             continue
+        runs_on = re.fullmatch(r'\s*runs-on:\s*(.+)', line)
+        if runs_on:
+            runner = _scalar(runs_on.group(1))
         match = re.fullmatch(r'\s*name:\s*(.+)', line)
         if match and name is None:
             name = _scalar(match.group(1)) or None
@@ -694,6 +699,12 @@ def _job(job_id, block):
         if re.fullmatch(r'\s*uses:\s*\S.*', line):
             reusable = True
     axes, why = _matrix(block)
+    has_matrix = bool(axes or why)
+    if why == 'a strategy written on one line':
+        has_matrix = any(indent == level and re.match(r'\s*strategy:.*\bmatrix\b', line)
+                         for indent, line in _significant(block))
+    runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
+    runners = {}
     contexts, state = [], 'expanded' if axes else ('unresolved' if why else 'none')
     if escaped_name:
         why = 'its name uses a YAML escape'
@@ -714,6 +725,7 @@ def _job(job_id, block):
                 contexts.append(expanded)
             else:
                 contexts.append('%s (%s)' % (name or job_id, ', '.join(v for _, v in combination)))
+            runners[contexts[-1]] = values.get(runner_axis.group(1), '') if runner_axis else runner
         if not why and len(contexts) > MAX_CHECKS:
             why = 'its matrix has more than %d combinations' % MAX_CHECKS
         elif not why and len(set(contexts)) < len(contexts):
@@ -764,7 +776,8 @@ def _job(job_id, block):
     runs = [_visible(r)[:MAX_RUN_TEXT] for r in runs if _visible(r)][:MAX_RUNS]
     versions = {k: _visible(v)[:64] for k, v in versions.items() if _visible(v)}
     return {'id': job_id, 'contexts': contexts, 'runs': runs, 'commands': commands, 'versions': versions,
-            'matrix': state,
+            'matrix': state, 'hasMatrix': has_matrix,
+            'runners': runners if state == 'expanded' else {contexts[0]: runner},
             'unresolved': why, 'reusable': reusable}
 
 
@@ -1088,6 +1101,32 @@ def _choose_job(jobs, ecosystem, notes):
             if any(word in context.lower() for context in job['contexts']):
                 return job
     return candidates[0] if candidates else None
+
+
+def _matrix_choice(job, jobs):
+    message = ('Cannot determine the matrix checks for %s (%s): %s. '
+               'Pass --check with an exact context shown on a pull request before creating the merge ruleset.'
+               % (job['id'], _visible(job['workflow']), job['unresolved']))
+    choices = []
+    for candidate in jobs:
+        if candidate['unresolved'] or candidate['filtered']:
+            continue
+        for context, runner in candidate['runners'].items():
+            label = _visible(runner)[:128] if runner and '${{' not in runner else 'runner unknown'
+            choices.append('%s (%s, %s)' % (context, _visible(candidate['workflow']), label))
+    if choices:
+        message += '\nChecks derived from pull request workflows:\n  ' + '\n  '.join(choices)
+    return ValueError(message)
+
+
+def _runner_notes(job, contexts, notes):
+    for context, runner in job['runners'].items():
+        if context in contexts and '${{' not in runner and re.search(r'(?i)\b(?:windows|macos)\b', runner):
+            notes.append('WARNING: OS parity gap for %s (%s, %s). Keep native CI as a merge requirement. '
+                         'For the kind baseline, set verification.image to a compatible Linux image and '
+                         'verification.command to run the portable tests offline. Confirm they pass on the base '
+                         'branch before delivery. Linux verification cannot cover native OS tests.'
+                         % (_visible(context), _visible(job['workflow']), _visible(runner)[:128]))
 
 
 def _required_checks(found, ecosystem, notes):
@@ -2037,10 +2076,11 @@ def _compose_notes(images, services, notes):
                          % image)
 
 
-def propose_manifest(repository, root, ecosystem=None, modules=None, check=None):
+def propose_manifest(repository, root, ecosystem=None, modules=None, check=None, *, require_choice=False):
     """(manifest, notes) for the checkout at root. ecosystem forces one of
     ECOSYSTEMS; modules restricts Maven/Gradle modules (paths relative to
-    the root, '.' for the root); check names the required CI check."""
+    the root, '.' for the root); check names the required CI check.
+    In-memory previews may show placeholders. Require a choice before writing."""
     repository = repository.lower()
     if not project_install.REPOSITORY.fullmatch(repository) or repository in project_install.REFERENCES:
         raise ValueError('A project manifest needs OWNER/REPO that is not a built-in reference')
@@ -2087,8 +2127,15 @@ def propose_manifest(repository, root, ecosystem=None, modules=None, check=None)
     outside_note = len(notes)
     if check:
         contexts, job = [check], None
+        for candidate in found['workflowJobs']:
+            if not candidate['unresolved']:
+                _runner_notes(candidate, contexts, notes)
     else:
         contexts, job = _required_checks(found, ecosystem, notes)
+        if job:
+            if require_choice and job['hasMatrix'] and job['unresolved']:
+                raise _matrix_choice(job, found['workflowJobs'])
+            _runner_notes(job, contexts, notes)
     _anonymous_pull_note(job, containers, notes)
     manifest = {'version': VERSION, 'repository': repository, 'baseBranch': 'main', 'verification': verification,
                 'publication': publication,
@@ -2479,7 +2526,8 @@ def init_manifest(repository, path=None, output=None, force=False, ecosystem=Non
         # Checked before anything is written, so a refusal writes nothing.
         _check_target(form_path, force)
     with checkout(repository, path) as root:
-        manifest, notes = propose_manifest(repository, root, ecosystem=ecosystem, modules=modules, check=check)
+        manifest, notes = propose_manifest(repository, root, ecosystem=ecosystem, modules=modules, check=check,
+                                           require_choice=True)
         found = inspect_repository(root)['modules'] if form_path is not None and not keep_form else {}
     # The form is written before the manifest is published: a manifest on
     # disk (which quickstart reuses without a new review stop) always has its
