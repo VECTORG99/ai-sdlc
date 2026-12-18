@@ -164,7 +164,8 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool {
 	words := 0
 	past := false
-	for k := j - 1; k >= 0 && words < maxCueWords; k-- {
+	limit := maxCueWords
+	for k := j - 1; k >= 0 && words < limit; k-- {
 		if strings.ContainsAny(text[locs[k][1]:locs[k+1][0]], ".;:!?,\n") || strings.HasSuffix(raw[k], ".") {
 			break
 		}
@@ -176,6 +177,13 @@ func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool 
 		// splits contractions such as "hadn't" at the apostrophe.
 		if w == "not" || w == "never" || (w == "t" && k > 0 && strings.HasSuffix(toks[k-1], "n") &&
 			(text[locs[k-1][1]:locs[k][0]] == "'" || text[locs[k-1][1]:locs[k][0]] == "’")) {
+			// Negating a restriction still includes the named recipient.
+			if toks[j] == "to" && k == j-2 {
+				switch toks[j-1] {
+				case "limited", "only", "just":
+					return true
+				}
+			}
 			return false
 		}
 		if pastFrameWords[w] {
@@ -183,6 +191,9 @@ func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool 
 			if w != "been" {
 				return true
 			}
+			// Allow one adverb in "not yet been applied" without
+			// widening the search for a past auxiliary.
+			limit = maxCueWords + 1
 		}
 		words++
 	}
