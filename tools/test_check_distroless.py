@@ -40,6 +40,20 @@ class DistrolessTest(unittest.TestCase):
             'FROM scratch\nCOPY <<EOF /doc\nFROM gcr.io/distroless/static is unsafe\n'
             'EOF\nFROM gcr.io/distroless/static AS final')))
 
+    def test_heredoc_bodies_are_not_stages(self):
+        self.assertEqual([], list(violations(
+            'FROM scratch\nCOPY <<EOF /doc\nFROM gcr.io/distroless/static\nEOF\n')))
+        self.assertEqual([5], list(violations(
+            'FROM scratch\nRUN <<-"END" sh\n\tFROM gcr.io/distroless/static\n\tEND\nFROM gcr.io/distroless/static')))
+        self.assertEqual([6], list(violations(
+            'FROM scratch\nCOPY <<A /a <<B /b\nFROM gcr.io/distroless/static\nA\nB\nFROM gcr.io/distroless/static')))
+        # Only RUN, COPY and ADD take heredocs; elsewhere the text is ordinary.
+        self.assertEqual([3], list(violations(
+            'FROM scratch\nLABEL note="<<EOF"\nFROM gcr.io/distroless/static\nEOF')))
+
+    def test_argument_prefix_expression_is_refused(self):
+        self.assertEqual([2], list(violations('ARG REGISTRY=gcr.io\nFROM ${REGISTRY}/distroless/static')))
+
     def test_multiple_defaults(self):
         self.assertEqual([1], list(violations('ARG OTHER="unfinished BASE=gcr.io/distroless/static')))
         for ref in ('$BASE', '${BASE}'):
