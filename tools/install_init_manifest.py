@@ -397,7 +397,7 @@ def _node_manager(root):
     return 'npm'
 
 
-def inspect_repository(root):
+def inspect_repository(root, *, require_job_syntax=False):
     """What the checkout declares, without running anything:
 
         {'ecosystems': [...in preference order...], 'modules': {ecosystem: [...]},
@@ -423,7 +423,7 @@ def inspect_repository(root):
         modules['maven'] = _maven_modules(root, files)
     if 'gradle' in found:
         modules['gradle'] = _gradle_modules(root)
-    jobs = _workflow_jobs(root)
+    jobs = _workflow_jobs(root, require_job_syntax=require_job_syntax)
     return {'ecosystems': found, 'modules': modules, 'files': len(files),
             'workflowChecks': [c for job in jobs for c in job['contexts']], 'workflowJobs': jobs,
             'compose': _compose_images(root), 'defaultBranch': _checkout_branch(root)}
@@ -442,7 +442,7 @@ def _workflow_checks(root):
     return [context for job in _workflow_jobs(root) for context in job['contexts']]
 
 
-def _workflow_jobs(root):
+def _workflow_jobs(root, *, require_job_syntax=False):
     """The GitHub Actions jobs that run on pull requests, read with an
     indentation scan (no YAML library is needed), in workflow file order:
 
@@ -489,8 +489,17 @@ def _workflow_jobs(root):
         if not runs:
             # A push-only workflow never reports a check on a pull request.
             continue
+        blocks = _job_blocks(text)
+        if blocks is None:
+            if require_job_syntax:
+                raise ValueError(
+                    'Cannot determine the checks for %s: unsupported job syntax. '
+                    'Run init-manifest --check <context> with the exact name shown on a pull request. '
+                    'For quickstart, review the proposal and pass --project-manifest FILE.'
+                    % _visible(workflow.name))
+            continue
         environment = _child(text.splitlines(), 'env')
-        for job_id, block in _job_blocks(text):
+        for job_id, block in blocks:
             job = _job(job_id, block)
             job.update(workflow=workflow.name, filtered=filtered)
             # A job that calls a reusable workflow pulls what the called
@@ -512,40 +521,39 @@ def _significant(lines):
 
 
 def _job_blocks(text):
-    """(job id, lines of its body) of each job under the top-level jobs key."""
-    blocks, in_jobs, job_indent, current = [], False, None, None
+    """Return all job blocks, or None if any job could escape the scan."""
+    blocks = []
+    in_jobs = False
+    job_indent = current = None
     for indent, line in _significant(text.splitlines()):
+        if in_jobs and indent == 0 and line[0].isspace():
+            return None
         if indent == 0:
-            in_jobs = line.rstrip() == 'jobs:'
-            job_indent = current = pending = None
+            if in_jobs and not current:
+                return None
+            in_jobs = bool(re.match(r'jobs\s*:', line))
+            if in_jobs and not re.fullmatch(r'jobs\s*:\s*(#.*)?', line):
+                return None
+            job_indent = current = None
             continue
         if not in_jobs:
             continue
         if job_indent is None:
             job_indent = indent
+        if indent < job_indent:
+            return None
         if indent == job_indent:
-            current = pending = None
-            header = re.fullmatch(r"""\s*(['"]?)([A-Za-z0-9_-]+)\1(\s*):(.*)""", line)
-            if not header:
-                continue
-            quote, key, spacing, value = header.groups()
-            value = value.lstrip()
-            if value.startswith('{'):
-                blocks.append((key, [value]))
-            elif not (quote or spacing or value):
-                current = []
-                blocks.append((key, current))
-            elif not value or value.startswith('#'):
-                # Preserve previously skipped headers only for flow jobs.
-                pending = key
-        elif indent > job_indent:
-            if current is not None:
-                current.append(line)
-            elif pending:
-                if line.lstrip().startswith('{'):
-                    blocks.append((pending, [line]))
-                pending = None
-    return blocks
+            header = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_-]*):\s*(#.*)?', line[indent:])
+            if not header or current == []:
+                return None
+            current = []
+            blocks.append((header.group(1), current))
+        else:
+            # The first child must start a block mapping, even after comments.
+            if not current and not re.match(r"""(?:[\w-]+|'[\w-]+'|"[\w-]+")\s*:(?:\s|$)""", line[indent:]):
+                return None
+            current.append(line)
+    return None if in_jobs and not current else blocks
 
 
 def _uncomment(value):
@@ -825,11 +833,6 @@ def _unsupported_check_syntax(block):
 
 
 def _job(job_id, block):
-    # A flow job can hide both name and strategy. Never interpret its
-    # continuation lines as block fields.
-    flow_job = bool(block and block[0].lstrip().startswith('{'))
-    if flow_job:
-        block = []
     level = _level(block)
     name, reusable, escaped_name = None, False, False
     for indent, line in _significant(block):
@@ -843,7 +846,7 @@ def _job(job_id, block):
         if re.fullmatch(r'\s*uses:\s*\S.*', line):
             reusable = True
     axes, why = _matrix(block)
-    unsupported = 'a flow mapping for the job' if flow_job else _unsupported_check_syntax(block)
+    unsupported = _unsupported_check_syntax(block)
     # The scanner flags every inline strategy, even one with only fail-fast.
     # Keep its contexts and diagnostics, but reserve refusal for matrices.
     has_matrix = bool(axes or why)
@@ -2254,7 +2257,7 @@ def propose_manifest(repository, root, ecosystem=None, modules=None, check=None,
     if not project_install.REPOSITORY.fullmatch(repository) or repository in project_install.REFERENCES:
         raise ValueError('A project manifest needs OWNER/REPO that is not a built-in reference')
     root = Path(root).resolve()
-    found = inspect_repository(root)
+    found = inspect_repository(root, require_job_syntax=require_choice and not check)
     notes = []
     containers = []
     if ecosystem is None:
