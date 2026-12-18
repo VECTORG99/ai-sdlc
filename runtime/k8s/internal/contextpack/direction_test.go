@@ -105,10 +105,7 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 		{"Change rest-heroes", "Do what was done as in rest-villains.", "rest-heroes"},
 		{"Picture validation", "Do in rest-heroes what was done as in rest-villains", "rest-heroes"},
 		{"fix(security): validate hero picture URLs in the rest-heroes API", "rest-villains already rejects these. Follow the same approach as the rest-villains fix.", "rest-heroes"},
-		// D08 (issue #1343): a change verb or "to" that follows
-		// had/was/were/been belongs to the change already made, so the module
-		// it marks is the one to follow, not the target.
-		{"Picture validation", "We had to fix rest-villains last week; rest-heroes needs the same.", "rest-heroes"},
+		// D08: completed transfers identify the previous recipient.
 		{"rest-heroes needs what was ported to rest-villains.", "", "rest-heroes"},
 		{"Picture validation", "The checks were ported to rest-villains; rest-heroes needs them too.", "rest-heroes"},
 		{"Picture validation", "rest-heroes needs what had been added to rest-villains.", "rest-heroes"},
@@ -160,9 +157,12 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 			t.Fatalf("%q %q: target %q (%s), want %q", c.title, c.body, target, direction, c.target)
 		}
 	}
-	// Negated past frames supply neither a target nor a reference.
+	// Dated obligations and negated past frames supply neither a target nor a reference.
 	for _, c := range []struct{ title, body string }{
+		{"Picture validation", "We had to fix rest-villains last week; rest-heroes needs the same."},
 		{"Picture validation for rest-heroes", "The fix has not only been applied to rest-villains but also tested there. rest-heroes still needs it."},
+		{"Picture validation", "We had to update rest-heroes last month. rest-villains needs it."},
+		{"Picture validation", "It has never previously been copied to rest-heroes. rest-villains has it."},
 		{"Picture validation", "The fix has still not been applied to rest-heroes. rest-villains has it."},
 		{"Picture validation", "The fix wasn’t applied to rest-heroes. rest-villains has it."},
 		{"Picture validation", "The fix was not ported to rest-heroes. rest-villains has it."},
@@ -282,5 +282,32 @@ func TestSourceRootsOfASrcModule(t *testing.T) {
 	if got := listed(p.Modules[0]); !slices.Equal(got, []string{"src/pom.xml", "src/main/java/Document.java", "src/main/resources/application.properties",
 		"src/test/java/DocumentTest.java"}) {
 		t.Fatalf("listing %q", got)
+	}
+}
+
+func TestTransferDirection(t *testing.T) {
+	b, m := superHeroesBundle(), superHeroesManifest()
+	for _, tc := range []struct{ body, want string }{
+		{"It was agreed to update rest-heroes. rest-villains already has it.", "rest-heroes"},
+		{"The fix was not applied so update rest-heroes. rest-villains already has it.", "rest-heroes"},
+		{"We had to fix rest-heroes. rest-villains already has it.", "rest-heroes"},
+		{"It was ported to rest-villains. rest-heroes needs it.", "rest-heroes"},
+		{"It has already been merged to rest-villains. rest-heroes needs it.", "rest-heroes"},
+		{"It was agreed to rest-heroes. rest-villains already has it.", "rest-heroes"},
+	} {
+		p := mustBuild(t, Issue{Title: "Picture validation", Body: tc.body}, b, m)
+		if got, d := roles(p); got != tc.want || d != DirectionDirected || p.Valid() != nil {
+			t.Errorf("%q: got %q (%s), want %q", tc.body, got, d, tc.want)
+		}
+	}
+}
+
+func TestClauseBoundariesStopCues(t *testing.T) {
+	for _, boundary := range []string{",", ".", "so", "and then", "but", "then", "therefore"} {
+		v := map[string]*votes{"rest-heroes": {}}
+		cueVotes("to "+boundary+" rest-heroes", []string{"rest-heroes"}, 1, v)
+		if got := *v["rest-heroes"]; got != (votes{}) {
+			t.Errorf("cue crossed %q: %+v", boundary, got)
+		}
 	}
 }

@@ -57,9 +57,7 @@ func (s *selector) resolveModules(names []string) []string {
 // strong candidates. Reference cues mark the module to follow ("like
 // rest-villains", "following the rest-villains fix", "same approach as
 // rest-villains", "similar to", "according to", "as in", "in line with").
-// A strong cue inside a positive past-tense frame marks the change already made, not
-// the one the issue asks for ("had to fix rest-villains", "what was ported
-// to rest-villains"), so it counts as a reference cue too (issue #1343).
+// A completed transfer to a module also identifies a reference (#1343).
 var (
 	strongTargetCues = map[string]bool{"to": true, "into": true}
 	targetVerbs      = map[string]bool{"change": true, "update": true, "modify": true, "extend": true, "harden": true, "patch": true,
@@ -69,10 +67,11 @@ var (
 		"as": true, "from": true, "matching": true, "match": true, "per": true}
 	// "similar to X", "according to X" are reference cues, not "to X".
 	referenceBeforeTo = map[string]bool{"similar": true, "identical": true, "analogous": true, "equivalent": true, "according": true}
-	// Past-tense auxiliaries: a strong cue following unnegated had/was/were/been in
-	// the same clause belongs to a change already made ("had to fix X",
-	// "what was ported to X"), so X is the module to follow, not the target.
-	pastFrameWords = map[string]bool{"had": true, "was": true, "were": true, "been": true}
+	transferVerbs     = map[string]bool{"ported": true, "applied": true, "backported": true, "added": true,
+		"fixed": true, "copied": true, "merged": true, "implemented": true, "done": true}
+	auxiliaries     = map[string]bool{"had": true, "has": true, "have": true, "was": true, "were": true, "been": true}
+	transferAdverbs = map[string]bool{"already": true, "also": true, "previously": true, "just": true,
+		"recently": true, "yet": true, "still": true}
 	// Words skipped between a cue and the module name.
 	fillerWords = map[string]bool{"the": true, "a": true, "an": true, "its": true, "their": true, "our": true, "this": true, "that": true,
 		"existing": true, "current": true}
@@ -126,22 +125,36 @@ func cueVotes(text string, modules []string, weight int, v map[string]*votes) {
 func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 	words := 0
 	for j := i - 1; j >= 0 && words < maxCueWords; j-- {
-		if strings.ContainsAny(text[locs[j][1]:locs[j+1][0]], ".;:!?\n") || strings.HasSuffix(raw[j], ".") {
+		if strings.ContainsAny(text[locs[j][1]:locs[j+1][0]], ".;:!?,\n") || strings.HasSuffix(raw[j], ".") {
 			return cueNone
 		}
 		w := toks[j]
+		switch w {
+		case "so", "but", "then", "therefore":
+			return cueNone
+		}
 		if fillerWords[w] {
 			continue
 		}
 		prev := ""
-		if j > 0 && !strings.ContainsAny(text[locs[j-1][1]:locs[j][0]], ".;:!?\n") {
+		if j > 0 && !strings.HasSuffix(raw[j-1], ".") && !strings.ContainsAny(text[locs[j-1][1]:locs[j][0]], ".;:!?,\n") {
 			prev = toks[j-1]
 		}
 		switch {
 		case w == "in" && prev == "as", w == "to" && referenceBeforeTo[prev], w == "with" && prev == "line":
 			return cueReference
+		case w == "to" && j == i-1:
+			return transferCue(text, locs, toks, j)
 		case strongTargetCues[w], words == 0 && targetVerbs[w]:
-			return strongCueInContext(text, locs, raw, toks, j)
+			// Explicitly dated obligations are unsafe as current targets.
+			if targetVerbs[w] && prev == "to" && j >= 2 && toks[j-2] == "had" &&
+				i+2 < len(toks) && toks[i+1] == "last" && !strings.ContainsAny(text[locs[j-2][0]:locs[i+2][0]], ".;:!?,\n") {
+				switch toks[i+2] {
+				case "week", "month", "year":
+					return cueNone
+				}
+			}
+			return cueStrongTarget
 		case weakTargetCues[w]:
 			return cueWeakTarget
 		case referenceCues[w]:
@@ -152,45 +165,65 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 	return cueNone
 }
 
-// A positive past frame describes a previous recipient. Negation can
-// modify either the action or its scope, so leave that cue out of the vote.
-// Allow two extra words for modifiers such as "not yet been fully applied".
-func strongCueInContext(text string, locs [][]int, raw, toks []string, j int) int {
-	words := 0
-	past, negated := false, false
-	nearPast := false
-	for k := j - 1; k >= 0 && words < maxCueWords+2; k-- {
-		if strings.ContainsAny(text[locs[k][1]:locs[k+1][0]], ".;:!?,\n") || strings.HasSuffix(raw[k], ".") {
-			break
+// transferCue parses backwards from "to". Only adjacent words can form
+// auxiliary + adverbs + optional been + transfer verb. The tokenizer splits
+// contractions into two words, so check their apostrophe explicitly.
+func transferCue(text string, locs [][]int, toks []string, to int) int {
+	k := to
+	take := func() string {
+		if k == 0 || strings.Trim(text[locs[k-1][1]:locs[k][0]], " \t") != "" {
+			return ""
 		}
-		w := toks[k]
-		if fillerWords[w] {
-			continue
-		}
-		// The tokenizer splits "wasn't" into "wasn" and "t".
-		if w == "t" && k > 0 && strings.HasSuffix(toks[k-1], "n") {
+		k--
+		return strings.ToLower(text[locs[k][0]:locs[k][1]])
+	}
+	w := take()
+	// Negated scope ("not limited to", "not only to") is ambiguous
+	// even without a transfer verb. Never count it as a reference.
+	scope := w == "limited" || w == "only" || w == "just"
+	if !scope && !transferVerbs[w] {
+		return cueStrongTarget
+	}
+	w = take()
+	// Keep qualified negatives like "has not been fully applied"
+	// neutral without accepting "fully" or "only" as positive modifiers.
+	qualified := w == "fully"
+	if qualified {
+		w = take()
+	}
+	// A standalone "been" can itself start a transfer. Continue past
+	// it to catch a negated auxiliary in "has not been applied".
+	been := w == "been"
+	if been {
+		w = take()
+	}
+	negated := false
+	for {
+		switch {
+		case w == "not" || w == "never":
+			negated = true
+		case w == "only" && been && k > 0 && toks[k-1] == "not":
+			qualified = true
+		case w == "t" && k > 0 && strings.HasSuffix(toks[k-1], "n"):
 			gap := text[locs[k-1][1]:locs[k][0]]
-			if gap == "'" || gap == "’" {
-				negated = true
-				k--
-				w = strings.TrimSuffix(toks[k], "n")
+			aux, ok := strings.CutSuffix(toks[k-1], "n")
+			if ok && auxiliaries[aux] && (gap == "'" || gap == "’") {
+				return cueNone
 			}
+			return cueStrongTarget
+		case !transferAdverbs[w]:
+			if auxiliaries[w] || been {
+				if negated {
+					return cueNone
+				}
+				if !scope && !qualified {
+					return cueReference
+				}
+			}
+			return cueStrongTarget
 		}
-		negated = negated || w == "not" || w == "never"
-		if pastFrameWords[w] {
-			past = true
-			// Keep the original reference window for positive frames.
-			nearPast = nearPast || words < maxCueWords
-		}
-		if past && negated {
-			return cueNone
-		}
-		words++
+		w = take()
 	}
-	if nearPast {
-		return cueReference
-	}
-	return cueStrongTarget
 }
 
 // orient puts the target module first and reports whether the issue gave a
