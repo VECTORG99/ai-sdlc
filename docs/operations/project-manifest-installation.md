@@ -30,8 +30,10 @@ job contributes one check per combination (`build (17)`, or its name with
 no other pull request job exists (then a note asks you to choose or add a
 check that runs on every pull request). Use block mappings with
 unquoted keys for static matrices. Axis values may be simple inline or block
-lists. Quoted keys, flow mappings and computed values can prevent exact
-detection. If the runner OS is unknown, confirm OS parity manually.
+lists. Use simple keys such as `name: Unit`. Explicit mapping keys (`? key`)
+in a job or strategy and flow mappings on the next line under `strategy:`
+or `matrix:` require an explicit `--check`. Quoted keys and computed values
+can also prevent exact detection. If the runner OS is unknown, confirm OS parity manually.
 If the selected matrix cannot be expanded exactly (including computed values,
 include/exclude or colliding names), generation stops before writing files.
 Run `./install.sh init-manifest --repository OWNER/REPO --check 'build (17)'`
