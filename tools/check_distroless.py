@@ -48,12 +48,10 @@ def defaults(line, escape):
         yield name, value, raw == field and bool(LITERAL.fullmatch(value))
 
 
-def findings(text):
-    arguments = {}
-    global_scope = True
-    pending = ''
-    lines = text.lstrip('\ufeff').splitlines()
-    escape = escape_character(lines)
+def instructions(lines, escape):
+    """(start line, logical instruction) pairs. Continuations are joined, and an
+    instruction still open at end of file is flushed, as BuildKit parses it."""
+    pending, start = '', 0
     for number, raw in enumerate(lines, 1):
         line = raw.rstrip()
         if not line or line.lstrip().startswith('#'):
@@ -63,8 +61,18 @@ def findings(text):
         if line.endswith(escape) and not line.endswith(escape * 2):
             pending += line[:-1]
             continue
-        line = pending + line
+        yield start, pending + line
         pending = ''
+    if pending:
+        yield start, pending
+
+
+def findings(text):
+    arguments = {}
+    global_scope = True
+    lines = text.lstrip('\ufeff').splitlines()
+    escape = escape_character(lines)
+    for start, line in instructions(lines, escape):
         stage = STAGE.fullmatch(line.strip())
         if stage:
             global_scope = False

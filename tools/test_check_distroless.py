@@ -87,6 +87,13 @@ class DistrolessTest(unittest.TestCase):
                 (f'ARG BASE={pinned}\nFROM --platform=$TARGETPLATFORM $BASE AS build\n'
                  'FROM ${BASE}', 0, ''),
                 ('FROM scratch', 0, ''),
+                # An instruction still open at end of file is parsed by BuildKit.
+                (f'FROM {unsafe}\\\n', 1,
+                 'service/Containerfile:1: distroless requires :nonroot@sha256:<digest>\n'),
+                (f'FROM {unsafe}\\\n# trailing comment\n', 1,
+                 'service/Containerfile:1: distroless requires :nonroot@sha256:<digest>\n'),
+                (f'FROM \\\n{unsafe} \\', 1,
+                 'service/Containerfile:1: distroless requires :nonroot@sha256:<digest>\n'),
                 ('# comment\nARG OTHER=x BASE=gcr.io/distroless/static\nFROM $BASE', 1,
                  'service/Containerfile:2: distroless requires :nonroot@sha256:<digest>\n'),
             ])
