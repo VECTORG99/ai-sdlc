@@ -905,8 +905,8 @@ class QuickstartFlowTests(Fixture):
             (root / 'pyproject.toml').write_text('[project]\n')
             workflows = root / '.github/workflows'
             workflows.mkdir(parents=True)
-            (workflows / 'test.yml').write_text('on: [pull_request]\njobs:\n  build:\n    strategy:\n'
-                                                '      matrix:\n        include:\n          - v: 17\n')
+            jobs = ('strategy:\n      matrix:\n        include:\n          - v: 17',
+                    '"name": Unit\n    strategy:\n      matrix: {v: [17]}')
             argv = ['--yes', '--plan-only', '--cluster', 'qs-eval', '--repository', 'example/service',
                     '--profile', 'delivery', '--generate-manifest']
             inputs = (['--release', 'latest', '--model-upstream', str(self.upstream)],
@@ -921,11 +921,13 @@ class QuickstartFlowTests(Fixture):
                     patch.object(init, 'checkout', return_value=contextlib.nullcontext(root)), \
                     patch.object(quickstart, 'seam', side_effect=lambda name: original(name) if name == 'manifest'
                                  else unexpected), contextlib.redirect_stderr(io.StringIO()):
-                for options in inputs:
-                    with self.subTest(options=options):
-                        with self.assertRaisesRegex(ValueError, 'init-manifest --check <context>'):
-                            quickstart.main(argv + options, interactive=False)
-                        self.assertFalse(self.workdir().exists())
+                for job in jobs:
+                    (workflows / 'test.yml').write_text('on: [pull_request]\njobs:\n  build:\n    ' + job + '\n')
+                    for options in inputs:
+                        with self.subTest(options=options, job=job):
+                            with self.assertRaisesRegex(ValueError, 'init-manifest --check <context>'):
+                                quickstart.main(argv + options, interactive=False)
+                            self.assertFalse(self.workdir().exists())
 
     def test_the_review_stop_is_not_a_failure_and_prints_the_rerun_command(self):
         # #1120 item 1.

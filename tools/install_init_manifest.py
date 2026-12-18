@@ -631,52 +631,27 @@ def _inline_list(value):
     return [v for v in items if v.strip()]
 
 
-def _flow_fields(value):
-    """Split a simple flow mapping at top-level commas. Leave list values
-    intact for the same scalar checks used by block matrices."""
-    if not value.startswith('{') or not value.endswith('}') or '${{' in value:
-        return None
-    fields, stack, quote, start = {}, [], None, 1
-    for index, char in enumerate(value[1:], 1):
-        if quote:
-            if char == '\\':
-                return None
-            if char == quote:
-                quote = None
-        elif char in ("'", '"'):
-            quote = char
-        elif char in '[{':
-            stack.append(']' if char == '[' else '}')
-        elif char in ']}' and stack:
-            if char != stack.pop():
-                return None
-        elif not stack and (char == ',' or index == len(value) - 1):
-            key, sep, raw = value[start:index].partition(':')
-            key = key.strip()
-            if not sep or _escaped(key) or not re.fullmatch(r"""(["']?)[\w-]+\1""", key):
-                return None
-            key = _scalar(key)
-            if key in fields or not raw.strip():
-                return None
-            fields[key] = raw.strip()
-            start = index + 1
-    return fields if start == len(value) else None
-
-
 def _matrix_field(block, key):
     """Return the inline value or child lines, distinguishing a missing
     field from a present but unreadable mapping."""
     level = _level(block)
-    for indent, line in _significant(block):
+    lines = list(_significant(block))
+    for index, (indent, line) in enumerate(lines):
         if indent != level:
             continue
         raw, sep, value = line.strip().partition(':')
-        if key == 'matrix' and (not sep or raw.startswith(('{', '<<'))):
+        if raw.startswith(('?', '<<', '{')) or (key == 'matrix' and not sep):
             return ''
         if _escaped(raw):
             return ''  # an escaped key could spell strategy or matrix
         if raw.strip() in (key, '"' + key + '"', "'" + key + "'"):
-            return _uncomment(value) or _child(block, raw.strip()) or ''
+            if raw.strip() != key:
+                return ''
+            if _uncomment(value):
+                if index + 1 < len(lines) and lines[index + 1][0] > level:
+                    return ''  # Never use just the first line of a multiline scalar.
+                return value.strip() if key in ('name', 'runs-on') else _uncomment(value)
+            return _child(block, key) or ''
     return None
 
 
@@ -687,19 +662,18 @@ def _matrix(block):
     if strategy is None:
         return None, None
     if isinstance(strategy, str):
-        fields = _flow_fields(strategy)
-        if fields is None:
-            return None, 'a strategy this scan cannot read'
-        matrix = fields.get('matrix')
-    else:
-        matrix = _matrix_field(strategy, 'matrix')
+        return None, 'a strategy this scan cannot read'
+    matrix = _matrix_field(strategy, 'matrix')
     if matrix is None:
         return None, None
     if isinstance(matrix, str):
-        fields = _flow_fields(matrix)
-        if not fields:
-            return None, 'a computed matrix or a matrix this scan cannot read'
-        matrix = [key + ': ' + value for key, value in fields.items()]
+        return None, 'a computed matrix or a matrix this scan cannot read'
+    # Only inspect sibling options after establishing that a matrix exists.
+    level = _level(strategy)
+    for indent, line in _significant(strategy):
+        if indent == level and not re.fullmatch(r'\s*matrix\s*:.*', line):
+            if not re.fullmatch(r'\s*(?:fail-fast|max-parallel)\s*:\s*(?:true|false|[0-9]+)', _uncomment(line)):
+                return None, 'a strategy option this scan cannot read'
     lines = list(_significant(matrix))
     axis_indent = lines[0][0]
     axes, current = [], None
@@ -742,31 +716,38 @@ def _check_text_ok(text):
 
 def _job(job_id, block):
     level = _level(block)
-    runner = ', '.join(_scalar(item.strip()[1:]) for item in _child(block, 'runs-on')
-                       if item.strip().startswith('- '))
-    name, reusable, escaped_name = None, False, False
-    for indent, line in _significant(block):
-        if indent != level:
-            continue
-        runs_on = re.fullmatch(r'\s*runs-on:\s*(.+)', line)
-        if runs_on and _uncomment(runs_on.group(1)):
-            runner = _scalar(runs_on.group(1))
-        match = re.fullmatch(r'\s*name:\s*(.+)', line)
-        if match and name is None:
-            name = _scalar(match.group(1)) or None
-            if _escaped(match.group(1)):
-                escaped_name = True
-        if re.fullmatch(r'\s*uses:\s*\S.*', line):
-            reusable = True
+    name_field = _matrix_field(block, 'name')
+    name = _scalar(name_field) if isinstance(name_field, str) else None
+    runner_field = _matrix_field(block, 'runs-on')
+    if isinstance(runner_field, list):
+        labels = [item.strip()[2:] for item in runner_field if item.strip().startswith('- ')]
+        runner = ', '.join(map(_scalar, labels)) if len(labels) == len(runner_field) else ''
+        if any(_escaped(label) or label.startswith(('{', '[', '&', '*', '!', '|', '>')) or '${{' in label
+               for label in labels):
+            runner = ''
+    else:
+        runner = _scalar(runner_field or '')
+    reusable = any(indent == level and re.fullmatch(r'\s*uses:\s*\S.*', line)
+                   for indent, line in _significant(block))
     axes, why = _matrix(block)
     has_matrix = bool(axes or why)
     runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
+    unknown_runner = runner_field is not None and (
+        not runner or runner.startswith(('{', '[', '&', '*', '!', '|', '>'))
+        or (isinstance(runner_field, str) and _escaped(runner_field))
+        or ('${{' in runner and not (runner_axis and axes and runner_axis.group(1) in dict(axes))))
+    if unknown_runner:
+        runner = ''
     runners = {}
     contexts, state = [], 'expanded' if axes else ('unresolved' if why else 'none')
-    if escaped_name:
+    if isinstance(name_field, str) and _escaped(name_field):
         why = 'its name uses a YAML escape'
     elif reusable:
         why = 'it calls a reusable workflow, whose checks GitHub reports as "<caller> / <called job>"'
+    elif axes and name_field is not None and (not name or name.startswith(('{', '[', '&', '*', '!', '|', '>'))):
+        why = 'a job name this scan cannot read'
+    elif axes and unknown_runner:
+        why = 'a runs-on value this scan cannot read'
     elif axes:
         combinations = [[]]
         for axis, values in axes:
@@ -833,7 +814,7 @@ def _job(job_id, block):
     runs = [_visible(r)[:MAX_RUN_TEXT] for r in runs if _visible(r)][:MAX_RUNS]
     versions = {k: _visible(v)[:64] for k, v in versions.items() if _visible(v)}
     return {'id': job_id, 'contexts': contexts, 'runs': runs, 'commands': commands, 'versions': versions,
-            'matrix': state, 'hasMatrix': has_matrix,
+            'matrix': state, 'hasMatrix': has_matrix, 'unknownRunner': unknown_runner,
             'runners': runners if state == 'expanded' else {contexts[0]: runner},
             'unresolved': why, 'reusable': reusable}
 
@@ -1165,6 +1146,8 @@ def _matrix_choice(job, jobs):
                'Run init-manifest --check <context> with the exact name shown on a pull request. '
                'For quickstart, review the proposal and pass --project-manifest FILE.'
                % (job['id'], _visible(job['workflow']), job['unresolved']))
+    if job['unknownRunner']:
+        message += ' The runner OS could not be determined. Please confirm OS parity.'
     choices = []
     for candidate in jobs:
         if candidate['unresolved'] or candidate['filtered']:
@@ -1179,7 +1162,10 @@ def _matrix_choice(job, jobs):
 
 def _runner_notes(job, contexts, notes):
     for context, runner in job['runners'].items():
-        if context in contexts and '${{' not in runner and re.search(r'(?i)\b(?:windows|macos)\b', runner):
+        if context in contexts and job['unknownRunner']:
+            notes.append('The runner OS could not be determined for %s (%s). Please confirm OS parity.'
+                         % (_visible(context), _visible(job['workflow'])))
+        elif context in contexts and '${{' not in runner and re.search(r'(?i)\b(?:windows|macos)\b', runner):
             notes.append('WARNING: OS parity gap for %s (%s, %s). Keep native CI as a merge requirement. '
                          'For the kind baseline, set verification.image to a compatible Linux image and '
                          'verification.command to run the portable tests offline. Confirm they pass on the base '

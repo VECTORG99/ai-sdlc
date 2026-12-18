@@ -28,7 +28,10 @@ job contributes one check per combination (`build (17)`, or its name with
 `${{ matrix.* }}` expanded), and a workflow whose `pull_request` trigger has a
 `paths` filter, or a `branches` filter without `main`, is not required unless
 no other pull request job exists (then a note asks you to choose or add a
-check that runs on every pull request). Simple static matrices in block or flow syntax are supported.
+check that runs on every pull request). Use block mappings with
+unquoted keys for static matrices. Axis values may be simple inline or block
+lists. Quoted keys, flow mappings and computed values can prevent exact
+detection. If the runner OS is unknown, confirm OS parity manually.
 If the selected matrix cannot be expanded exactly (including computed values,
 include/exclude or colliding names), generation stops before writing files.
 Run `./install.sh init-manifest --repository OWNER/REPO --check 'build (17)'`

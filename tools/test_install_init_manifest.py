@@ -1732,8 +1732,12 @@ class OutputTests(unittest.TestCase):
                     ('strategy:\n      "matrix": ${{ fromJSON(inputs.matrix) }}', False),
                     ("'strategy':\n      'matrix':\n        include: []", False),
                     ('strategy:\n      "mat\\u0072ix": ${{ inputs.matrix }}', False),
-                    ('strategy: {matrix: {v: [17, 21]}}', True),
-                    ('"strategy":\n      matrix: {v: [17, 21]}', True)):
+                    ('strategy: {matrix: {v: [17, 21]}}', False),
+                    ('"strategy":\n      matrix: {v: [17, 21]}', False),
+                    ('"name": Unit\n    strategy:\n      matrix: {v: [17]}', False),
+                    ('"name": Unit\n    strategy:\n      matrix:\n        v: [17]', False),
+                    ('strategy:\n      matrix:\n        "v":\n          - 17', False),
+                    ('strategy:\n      fail-fast: ${{ inputs.fail }}', True)):
                 with self.subTest(writer=writer, strategy=strategy), tempfile.TemporaryDirectory() as directory:
                     root = materialize({'pyproject.toml': '[project]\n',
                                         '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n    '
@@ -1743,11 +1747,40 @@ class OutputTests(unittest.TestCase):
                         if resolved:
                             writer('example/service', output=output, path=root)
                             checks = json.loads(output.read_text())['merge']['required']
-                            self.assertEqual([c['context'] for c in checks], ['build (17)', 'build (21)'])
+                            self.assertEqual([c['context'] for c in checks], ['build'])
                         else:
                             with self.assertRaisesRegex(ValueError, 'init-manifest --check'):
                                 writer('example/service', output=output, path=root)
                             self.assertEqual(list(Path(directory).iterdir()), [root])
+
+    def test_matrix_requires_readable_runner_and_strategy_options(self):
+        for writer in (init.init_manifest, init.write_proposal):
+            for fields in ('"runs-on":\n      - Windows\n    strategy:',
+                           'runs-on: [self-hosted, Windows]\n    strategy:',
+                           'runs-on: ${{ inputs.os }}\n    strategy:',
+                           'strategy:\n      fail-fast: ${{ inputs.fail }}'):
+                with self.subTest(writer=writer, fields=fields), tempfile.TemporaryDirectory() as directory:
+                    workflow = 'on: [pull_request]\njobs:\n  build:\n    ' + fields + '\n      matrix:\n        v: [17]\n'
+                    root = materialize({'pyproject.toml': '[project]\n', '.github/workflows/test.yml': workflow},
+                                       Path(directory, 'repo'))
+                    with self.assertRaisesRegex(ValueError, 'init-manifest --check'):
+                        writer('example/service', output=Path(directory, 'out.json'), path=root)
+                    self.assertEqual(list(Path(directory).iterdir()), [root])
+
+    def test_unknown_runner_parity_in_both_writers(self):
+        for writer in (init.init_manifest, init.write_proposal):
+            for runner in ('"runs-on":\n      - self-hosted\n      - Windows',
+                           'runs-on:\n      labels: [self-hosted, Windows]'):
+                with self.subTest(writer=writer, runner=runner), tempfile.TemporaryDirectory() as directory:
+                    root = materialize({'pyproject.toml': '[project]\n',
+                                        '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n    '
+                                        + runner + '\n'}, Path(directory, 'repo'))
+                    output = Path(directory, 'out.json')
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        writer('example/service', output=output, path=root)
+                    review = output.with_name('out.json.review.md').read_text()
+                    self.assertIn('runner OS could not be determined', review)
+                    self.assertIn('confirm OS parity', review)
 
     def test_block_runner_parity(self):
         with tempfile.TemporaryDirectory() as directory:
