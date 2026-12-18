@@ -41,6 +41,11 @@ IMAGE_NAME = re.compile(r'containerfile|dockerfile', re.IGNORECASE)
 SKIP_DIRS = {'.git', '.devin-worktrees', 'node_modules', 'vendor'}
 WORKFLOWS = '.github/workflows'
 ACTIONS = '.github/actions'
+# A stage start: FROM [--flag=value ...] image [AS name], nothing else. A line
+# inside a RUN <<EOF heredoc such as Python's "from x import y" never fits
+# this grammar, so it starts no stage (#1433); every real FROM still does,
+# so heredoc text can never hide a later stage.
+STAGE = re.compile(r'(?i)FROM(?:\s+--\S+)*\s+\S+(?:\s+AS\s+\S+)?\s*$')
 
 
 def config_writes(body):
@@ -95,7 +100,7 @@ def check_image_file(path, root):
     relative = path.relative_to(root).as_posix()
     findings, configured = [], False
     for number, line in logical_lines(path.read_text()):
-        if re.match(r'(?i)FROM\s', line):
+        if STAGE.match(line.strip()):
             configured = False
         for match in APT_USE.finditer(line):
             if not covered(line, configured, match):

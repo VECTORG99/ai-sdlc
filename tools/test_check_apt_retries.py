@@ -140,6 +140,42 @@ class ContainerfileRules(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0][1], 5)
 
+    def test_a_from_line_inside_a_heredoc_is_not_a_stage(self):
+        body = BASE + CONFIG + "RUN <<EOF\nfrom pathlib import Path\nEOF\n" + INSTALL
+        self.assertEqual(findings({'Containerfile': body}), [])
+
+    def test_a_heredoc_body_is_still_checked_for_apt(self):
+        body = BASE + "RUN <<EOF\napt-get install -y curl\nEOF\n"
+        found = findings({'Containerfile': body})
+        self.assertEqual(len(found), 1)
+        self.assertIn('Acquire::Retries', found[0][2])
+
+    def test_a_stage_after_a_heredoc_still_resets(self):
+        body = BASE + CONFIG + "RUN <<EOF\necho hi\nEOF\n" + 'FROM ubuntu:noble AS second\n' + INSTALL
+        found = findings({'Containerfile': body})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1], 7)
+
+    def test_python_from_imports_in_a_heredoc_start_no_stage(self):
+        for line in ('from pathlib import Path', 'from . import x', 'from x import y as z', 'FROM x import y', 'from'):
+            body = BASE + CONFIG + 'RUN <<EOF\n%s\nEOF\n' % line + INSTALL
+            self.assertEqual(findings({'Containerfile': body}), [], line)
+
+    def test_real_stage_forms_still_reset(self):
+        for stage in ('FROM ubuntu:noble', 'from ubuntu:noble AS second', 'FROM --platform=$BUILDPLATFORM x AS b',
+                      'FROM  x  as  b  ', '  FROM x AS b'):
+            found = findings({'Containerfile': BASE + CONFIG + INSTALL + stage + '\n' + INSTALL})
+            self.assertEqual(len(found), 1, stage)
+
+    def test_heredoc_text_never_hides_a_later_stage(self):
+        # Shell text a heredoc tracker could misread as an open heredoc
+        # (#1453 audit): the next FROM must still start a stage.
+        for text in ('RUN echo "a <<b"\n', 'RUN python3 -c "print(1<<x)"\n', 'RUN echo $((1 << N))\n',
+                     'RUN <<EOF\necho hi \\\nEOF\n', 'RUN <<END-OF\necho hi\nEND-OF\n',
+                     'RUN <<EOF\necho hi\n', 'RUN cat <<< word\n'):
+            body = BASE + CONFIG + text + 'FROM ubuntu:noble AS second\n' + INSTALL
+            self.assertEqual(len(findings({'Containerfile': body})), 1, text)
+
     def test_config_with_zero_value_is_reported_as_missing(self):
         zero_config = "RUN printf 'Acquire::Retries \"0\";' > /etc/apt/apt.conf.d/80retries\n" + INSTALL
         found = findings({'Containerfile': BASE + zero_config})
