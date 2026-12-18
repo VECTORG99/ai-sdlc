@@ -48,22 +48,15 @@ def defaults(line, escape):
         yield name, value, raw == field and bool(LITERAL.fullmatch(value))
 
 
-HEREDOC = re.compile(r"""<<(-?)(["']?)([A-Za-z_][A-Za-z0-9_]*)\2""")
-HEREDOC_INSTRUCTION = re.compile(r'(?i)\s*(RUN|COPY|ADD)\s')
-
-
 def instructions(lines, escape):
     """(start line, logical instruction) pairs. Continuations are joined, and an
     instruction still open at end of file is flushed, as BuildKit parses it.
-    Heredoc bodies of RUN, COPY and ADD are file content, not instructions:
-    they are skipped up to each delimiter, and checking resumes after it."""
-    pending, start, delimiters = '', 0, []
+    Heredoc bodies are deliberately checked like instructions: recognizing their
+    delimiters exactly as BuildKit does is error-prone, and skipping a real stage
+    would fail open. A FROM-like line inside heredoc text is therefore reported
+    too, which only costs a false positive."""
+    pending, start = '', 0
     for number, raw in enumerate(lines, 1):
-        if delimiters:
-            strip_tabs, word = delimiters[0]
-            if (raw.lstrip('\t') if strip_tabs else raw).rstrip('\r') == word:
-                delimiters.pop(0)
-            continue
         line = raw.rstrip()
         if not line or line.lstrip().startswith('#'):
             continue
@@ -72,11 +65,8 @@ def instructions(lines, escape):
         if line.endswith(escape) and not line.endswith(escape * 2):
             pending += line[:-1]
             continue
-        instruction = pending + line
+        yield start, pending + line
         pending = ''
-        yield start, instruction
-        if HEREDOC_INSTRUCTION.match(instruction):
-            delimiters = [(bool(m[1]), m[3]) for m in HEREDOC.finditer(instruction)]
     if pending:
         yield start, pending
 
