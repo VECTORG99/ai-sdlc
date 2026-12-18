@@ -1778,6 +1778,10 @@ class OutputTests(unittest.TestCase):
         matrix = job.get('strategy', {}).get('matrix', {'version': ['alpha', 'beta']})
         axis, values = next(iter(matrix.items()))
         header = f'on: [pull_request]\njobs:\n  {key}:\n    runs-on: ubuntu-latest\n    '
+        for fields in ('name: Unit', 'name: Unit, strategy: {matrix: {v: [17, 21]}}'):
+            for prefix in (f'{key}: ', f'{key}:\n    ', f'"{key}" : ', f"'{key}': # job\n    # comment\n\n      "):
+                yield (f'on: [pull_request]\njobs:\n  {prefix}'
+                       '{runs-on: ubuntu-latest, ' + fields + '}'), 'flow mapping.*job'
         for width in (2, 4):
             pad = ' ' * width
             child = '\n    ' + pad
@@ -1839,7 +1843,7 @@ class OutputTests(unittest.TestCase):
                         writer('example/service', output=output, path=root)
 
                 if reason:
-                    with self.assertRaisesRegex(ValueError, f'{key} .*{reason}.*--check'):
+                    with self.assertRaisesRegex(ValueError, f'Cannot determine the checks for {key} .*{reason}.*--check'):
                         publish()
                     self.assertFalse(work.exists())
                 else:

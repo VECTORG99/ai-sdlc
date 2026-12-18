@@ -517,20 +517,34 @@ def _job_blocks(text):
     for indent, line in _significant(text.splitlines()):
         if indent == 0:
             in_jobs = line.rstrip() == 'jobs:'
-            job_indent = current = None
+            job_indent = current = pending = None
             continue
         if not in_jobs:
             continue
         if job_indent is None:
             job_indent = indent
         if indent == job_indent:
-            match = re.fullmatch(r'\s*([A-Za-z0-9_-]+):\s*', line)
-            current = None
-            if match:
+            current = pending = None
+            header = re.fullmatch(r"""\s*(['"]?)([A-Za-z0-9_-]+)\1(\s*):(.*)""", line)
+            if not header:
+                continue
+            quote, key, spacing, value = header.groups()
+            value = value.lstrip()
+            if value.startswith('{'):
+                blocks.append((key, [value]))
+            elif not (quote or spacing or value):
                 current = []
-                blocks.append((match.group(1), current))
-        elif indent > job_indent and current is not None:
-            current.append(line)
+                blocks.append((key, current))
+            elif not value or value.startswith('#'):
+                # Preserve previously skipped headers only for flow jobs.
+                pending = key
+        elif indent > job_indent:
+            if current is not None:
+                current.append(line)
+            elif pending:
+                if line.lstrip().startswith('{'):
+                    blocks.append((pending, [line]))
+                pending = None
     return blocks
 
 
@@ -811,6 +825,11 @@ def _unsupported_check_syntax(block):
 
 
 def _job(job_id, block):
+    # A flow job can hide both name and strategy. Never interpret its
+    # continuation lines as block fields.
+    flow_job = bool(block and block[0].lstrip().startswith('{'))
+    if flow_job:
+        block = []
     level = _level(block)
     name, reusable, escaped_name = None, False, False
     for indent, line in _significant(block):
@@ -824,7 +843,7 @@ def _job(job_id, block):
         if re.fullmatch(r'\s*uses:\s*\S.*', line):
             reusable = True
     axes, why = _matrix(block)
-    unsupported = _unsupported_check_syntax(block)
+    unsupported = 'a flow mapping for the job' if flow_job else _unsupported_check_syntax(block)
     # The scanner flags every inline strategy, even one with only fail-fast.
     # Keep its contexts and diagnostics, but reserve refusal for matrices.
     has_matrix = bool(axes or why)
