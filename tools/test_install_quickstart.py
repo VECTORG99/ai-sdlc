@@ -906,7 +906,9 @@ class QuickstartFlowTests(Fixture):
             workflows = root / '.github/workflows'
             workflows.mkdir(parents=True)
             jobs = ('strategy:\n      matrix:\n        include:\n          - v: 17',
-                    '"name": Unit\n    strategy:\n      matrix: {v: [17]}')
+                    '"name": Unit\n    strategy:\n      matrix: {v: [17]}',
+                    'strategy: {fail-fast: "${{ contains(github.event.pull_request.title, \'\\"\') }}", '
+                    'matrix: {v: [17, 21]}}')
             argv = ['--yes', '--plan-only', '--cluster', 'qs-eval', '--repository', 'example/service',
                     '--profile', 'delivery', '--generate-manifest']
             inputs = (['--release', 'latest', '--model-upstream', str(self.upstream)],

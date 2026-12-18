@@ -557,34 +557,53 @@ def _scalar(value):
 
 
 def _flow_has_matrix(value):
-    """Whether an inline `strategy:` flow mapping has a top-level `matrix` key.
-    Quoted scalars and `${{ }}` expressions are skipped, so text such as
-    `fail-fast: "${{ contains(x, 'matrix:') }}"` is not mistaken for a key."""
-    value = _uncomment(value)
-    depth, key, i = 0, None, 0
-    while i < len(value):
+    """Whether an inline `strategy:` flow mapping has a top-level `matrix` key:
+    True, False, or None when the text can't be read with certainty (an
+    unclosed quote, expression or bracket, or a mapping continued on later
+    lines). Quoted scalars (with their escapes) and `${{ }}` expressions are
+    skipped, so text such as `fail-fast: "${{ contains(x, 'matrix:') }}"` is
+    not mistaken for a key. Comments count only outside quotes."""
+    depth, key, i, n = 0, None, 0, len(value)
+    while i < n:
         char = value[i]
         if value.startswith('${{', i):
             end = value.find('}}', i + 3)
-            i = len(value) if end < 0 else end + 2
+            if end < 0:
+                return None
+            if key is not None:
+                key += value[i:end + 2]
+            i = end + 2
             continue
         if char in ('"', "'"):
-            end = value.find(char, i + 1)
+            j = i + 1
+            while j < n:
+                if char == '"' and value[j] == '\\':
+                    j += 2
+                    continue
+                if value[j] == char:
+                    if char == "'" and value[j + 1:j + 2] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                return None
             if depth == 1 and key is not None and not key.strip():
-                key = value[i + 1:end if end > 0 else len(value)]
-                i = len(value) if end < 0 else end + 1
-                if value[i:].lstrip().startswith(':') and key == 'matrix':
+                key = value[i + 1:j].replace("''", "'") if char == "'" else value[i + 1:j]
+                if key == 'matrix' and value[j + 1:].lstrip().startswith(':'):
                     return True
-                key = None
-                continue
-            i = len(value) if end < 0 else end + 1
+                key = 'quoted'
+            i = j + 1
             continue
+        if char == '#' and (i == 0 or value[i - 1].isspace()):
+            break
         if char in '{[':
             depth += 1
-            if depth == 1:
-                key = ''
+            key = '' if depth == 1 and char == '{' else (key if depth > 1 else None)
         elif char in '}]':
             depth -= 1
+            if depth < 0:
+                return None
         elif depth == 1 and char == ',':
             key = ''
         elif depth == 1 and char == ':' and key is not None:
@@ -594,7 +613,7 @@ def _flow_has_matrix(value):
         elif depth == 1 and key is not None:
             key += char
         i += 1
-    return False
+    return False if depth == 0 else None
 
 
 def _level(block):
@@ -763,7 +782,7 @@ def _job(job_id, block):
     if why and not _child(block, 'strategy'):
         has_matrix = any(
             indent == level and line.lstrip().startswith('strategy:')
-            and _flow_has_matrix(line.lstrip()[len('strategy:'):])
+            and _flow_has_matrix(line.lstrip()[len('strategy:'):]) is not False
             for indent, line in _significant(block))
     runner = _runner(block)
     runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
@@ -1196,7 +1215,9 @@ def _matrix_choice(job, jobs):
 
 
 def _runner_notes(jobs, contexts, notes):
-    matches = [(context, job, runner) for job in jobs if not job['unresolved']
+    # A job without a matrix keeps its single context even when its inline
+    # strategy is flagged, so its runner is still evidence.
+    matches = [(context, job, runner) for job in jobs if not job['unresolved'] or not job['hasMatrix']
                for context, runner in job['runners'].items() if context in contexts]
     if not matches:
         notes.append(PARITY_WARNING)

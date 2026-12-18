@@ -1739,7 +1739,12 @@ class OutputTests(unittest.TestCase):
                     ('strategy: {fail-fast: "${{ !contains(github.event.pull_request.title, \'matrix:\') }}"}', True),
                     ("strategy: {fail-fast: 'matrix: off'}", True),
                     ('strategy: {fail-fast: false, matrix: {v: [17]}}', False),
-                    ('strategy: {"matrix": {v: [17]}}', False)):
+                    ('strategy: {"matrix": {v: [17]}}', False),
+                    ('strategy: {fail-fast: "${{ contains(github.event.pull_request.title, \'\\"\') }}", '
+                     'matrix: {v: [17, 21]}}', False),
+                    ("strategy: {fail-fast: 'it''s', matrix: {v: [17]}}", False),
+                    ('strategy: {x: "unfinished, matrix: {v: [17]}}', False),
+                    ('strategy: {fail-fast: false} # matrix: {v: [17]}', True)):
                 with self.subTest(writer=writer, strategy=strategy), tempfile.TemporaryDirectory() as directory:
                     root = materialize({'pyproject.toml': '[project]\n',
                                         '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n    '
@@ -1804,6 +1809,19 @@ jobs:
                     review = output.with_name('out.json.review.md').read_text()
                     self.assertIn('runner OS could not be determined', review)
                     self.assertIn('confirm OS parity', review)
+
+    def test_inline_non_matrix_strategy_keeps_linux_runner_evidence(self):
+        for writer in (init.init_manifest, init.write_proposal):
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as directory:
+                root = materialize({'pyproject.toml': '[project]\n',
+                                    '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n'
+                                    '    strategy: {fail-fast: false}\n    runs-on: ubuntu-latest\n'},
+                                   Path(directory, 'repo'))
+                output = Path(directory, 'out.json')
+                with contextlib.redirect_stderr(io.StringIO()):
+                    writer('example/service', output=output, path=root)
+                review = output.with_name('out.json.review.md').read_text()
+                self.assertNotIn(init.PARITY_WARNING, review)
 
     def test_block_runner_parity(self):
         with tempfile.TemporaryDirectory() as directory:
