@@ -1,4 +1,5 @@
 import contextlib
+import subprocess
 import io
 import json
 from pathlib import Path
@@ -25,16 +26,19 @@ class FakeNode:
         # None for no podman cgroup path; stale_inspect: an update reaches
         # the cgroups but HostConfig keeps the creation value (#1370).
         self.scope, self.stale_inspect = scope, stale_inspect
+        self.scope_path = '/machine.slice/libpod-abc.scope'
         self.calls = []
 
     def run(self, args, **kwargs):
         self.calls.append(args)
-        if args[0] == 'cat':
-            assert args[1] == '/sys/fs/cgroup/machine.slice/libpod-abc.scope/pids.max', args
-            return SimpleNamespace(stdout=self.scope + '\n' if self.scope else '', returncode=0 if self.scope else 1)
         if args[1] == 'inspect' and '{{.State.CgroupPath}}' in args:
-            path = '/machine.slice/libpod-abc.scope' if self.scope is not None else ''
-            return SimpleNamespace(stdout=path + '\n', returncode=0)
+            if self.scope_path is None:
+                # A podman whose template has no State.CgroupPath exits 125;
+                # the installer's run raises unless check=False (install.run).
+                if kwargs.get('check', True):
+                    raise subprocess.CalledProcessError(125, args)
+                return SimpleNamespace(stdout='', returncode=125)
+            return SimpleNamespace(stdout=self.scope_path + '\n', returncode=0)
         if args[1] == 'inspect':
             return SimpleNamespace(stdout=json.dumps(self.host) + '|' + json.dumps(self.labels) + '\n', returncode=0)
         if args[1] == 'exec':
@@ -67,6 +71,17 @@ class FakeNode:
 
     def updates(self):
         return [c for c in self.calls if c[1] == 'update']
+
+    def host_read(self, path):
+        """The host's view of the node scope: scope None or '' is unreadable."""
+        if path != '/sys/fs/cgroup' + self.scope_path + '/pids.max' or not self.scope:
+            raise FileNotFoundError(path)
+        return self.scope + '\n'
+
+
+def scoped(node):
+    """Read host cgroup files from the fake node."""
+    return patch.object(kind_nodes, '_host_read', node.host_read)
 
 
 class DesiredResourceTests(unittest.TestCase):
@@ -267,16 +282,53 @@ class ApplyTests(unittest.TestCase):
         # Podman 4.9 (#1370): the update reaches both cgroup levels while
         # inspect keeps reporting the creation value.
         node = FakeNode(scope='2048', stale_inspect=True)
-        report = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
-        self.assertEqual((report['pidsLimit'], node.host['PidsLimit'], node.scope), (8192, 2048, '8192'))
-        # A rerun reconciles the same way instead of failing.
-        self.assertEqual(kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)['pidsLimit'], 8192)
+        with scoped(node):
+            report = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
+            self.assertEqual((report['pidsLimit'], report['changed'], node.host['PidsLimit'], node.scope),
+                             (8192, True, 2048, '8192'))
+            # A rerun reconciles the same way, and reports no change.
+            again = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
+            self.assertEqual((again['pidsLimit'], again['changed']), (8192, False))
+
+    def test_a_default_never_lowers_a_limit_only_the_scope_shows(self):
+        # An operator limit applied on a stale-inspect podman: inspect still
+        # says 2048, the scope 16384. A default run must keep it.
+        node = FakeNode(scope='16384', stale_inspect=True, live='16384')
+        default = dict(self.WANT, pidsLimitExplicit=False)
+        with scoped(node):
+            self.assertFalse(kind_nodes.lowers_limit(node.run, 'podman', ['c-control-plane'], default))
+            self.assertEqual(kind_nodes.effective_limit(node.run, 'podman', 'c', 'kind', {}, default,
+                                                        names=['c-control-plane']), 16384)
+            self.assertEqual(kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', default)['pidsLimit'], 16384)
+            # An explicit lower value is a lowering, even though inspect says 2048.
+            self.assertTrue(kind_nodes.lowers_limit(node.run, 'podman', ['c-control-plane'], self.WANT))
+        unlimited = FakeNode(scope='max', stale_inspect=True)
+        with scoped(unlimited):
+            self.assertTrue(kind_nodes.lowers_limit(unlimited.run, 'podman', ['c-control-plane'], self.WANT))
 
     def test_a_stale_inspect_value_without_a_readable_scope_still_fails(self):
         node = FakeNode(scope='', stale_inspect=True)
-        with self.assertRaisesRegex(ValueError, 'did not apply.*inspect reports 2048, the node scope unreadable, '
-                                                'inside the node 8192.*CONTAINERS_CONF_OVERRIDE.*pids_limit = 8192'):
+        with scoped(node), self.assertRaisesRegex(
+                ValueError, 'did not apply.*inspect reports 2048, the node scope unreadable, '
+                            'inside the node 8192.*CONTAINERS_CONF_OVERRIDE.*pids_limit = 8192'):
             kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
+
+    def test_an_unreadable_scope_falls_back_to_inspect(self):
+        # No State.CgroupPath (inspect exits 125), a path not visible here, or
+        # an unsafe path: the stored value decides, as before #1370.
+        for path in (None, '/user.slice/libpod-gone.scope', 'relative/libpod.scope', '/a/../libpod.scope'):
+            node = FakeNode(scope='', apply=True)
+            node.scope_path = path
+            with scoped(node):
+                report = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
+            self.assertEqual(report['pidsLimit'], 8192, path)
+        # Unsafe paths are never read even when a file would answer.
+        for path in ('relative/libpod.scope', '/a/../libpod.scope'):
+            node = FakeNode(scope='2048', apply=False, pids=8192, live='8192')
+            node.scope_path = path
+            with patch.object(kind_nodes, '_host_read', lambda p: '2048\n'):
+                self.assertEqual(kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)['pidsLimit'],
+                                 8192, path)
 
     def test_the_node_scope_contradicting_inspect_fails(self):
         # Inspect and the inner cgroup agree, but the outer scope never got
@@ -289,13 +341,14 @@ class ApplyTests(unittest.TestCase):
             if args[1] == 'update':
                 node.scope = '2048'
             return result
-        with self.assertRaisesRegex(ValueError, 'did not apply.*inspect reports 8192, the node scope 2048'):
+        with scoped(node), self.assertRaisesRegex(ValueError, 'did not apply.*inspect reports 8192, the node scope 2048'):
             kind_nodes.apply(frozen, 'podman', 'c', 'c-control-plane', self.WANT)
 
     def test_docker_never_reads_a_podman_scope(self):
         node = FakeNode(pids=None, scope='2048')
-        kind_nodes.apply(node.run, 'docker', 'c', 'c-control-plane', self.WANT)
-        self.assertFalse([c for c in node.calls if c[0] == 'cat' or '{{.State.CgroupPath}}' in c])
+        with scoped(node):
+            kind_nodes.apply(node.run, 'docker', 'c', 'c-control-plane', self.WANT)
+        self.assertFalse([c for c in node.calls if '{{.State.CgroupPath}}' in c])
 
     def test_every_node_of_the_cluster_is_reconciled(self):
         with tempfile.TemporaryDirectory() as root:

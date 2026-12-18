@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / 'runtime/k8s/deploy/local'
@@ -211,21 +212,47 @@ def _cgroup(run, provider, node, name):
     return _command(run, [provider, 'exec', node, 'cat', '/sys/fs/cgroup/' + name]).stdout.strip()
 
 
+def _host_read(path):
+    """A host file's text (patched in tests)."""
+    return Path(path).read_text()
+
+
+HOST_CGROUP = '/sys/fs/cgroup'
+
+
 def _scope_pids(run, provider, node):
-    """The pid limit of the node's outer cgroup (podman's libpod-<id>.scope),
-    read on the host, or None when it cannot be read (docker, no cgroup path,
-    unreadable file). Podman 4.9 can keep reporting the creation value in
-    HostConfig.PidsLimit after a successful update (#1370), so this is the
-    host-side evidence that the update reached the outer level."""
+    """The pid limit of the node's outer cgroup (podman's libpod scope), read
+    on the host, or None when it cannot be read (docker, a podman without
+    State.CgroupPath, a cgroup path not visible here, an unreadable file).
+    Podman 4.9 can keep reporting the creation value in HostConfig.PidsLimit
+    after a successful update (#1370), so this is the host-side evidence of
+    the limit podman applied. Never raises: an unreadable scope falls back to
+    the stored value."""
     if provider != 'podman':
         return None
-    found = _command(run, [provider, 'inspect', '--format', '{{.State.CgroupPath}}', node])
-    path = (found.stdout or '').strip() if found.returncode == 0 else ''
-    if not path.startswith('/') or '..' in path.split('/'):
+    try:
+        found = _command(run, [provider, 'inspect', '--format', '{{.State.CgroupPath}}', node], check=False)
+    except (OSError, subprocess.SubprocessError):
         return None
-    read = _command(run, ['cat', '/sys/fs/cgroup' + path.rstrip('/') + '/pids.max'])
-    value = (read.stdout or '').strip() if read.returncode == 0 else ''
-    return value or None
+    path = (getattr(found, 'stdout', '') or '').strip() if getattr(found, 'returncode', 1) == 0 else ''
+    if not path.startswith('/') or '..' in path.split('/') or any(c in path for c in '\n\0'):
+        return None
+    try:
+        value = _host_read(HOST_CGROUP + path.rstrip('/') + '/pids.max').strip()
+    except (OSError, ValueError):
+        return None
+    return value if value == 'max' or value.isdigit() else None
+
+
+def current_pids(run, provider, node, stored):
+    """The node's current pid limit: the host-side scope when readable (None
+    for 'max'), otherwise the stored HostConfig value. Every decision about
+    lowering or the target uses this, so a stale inspect value (#1370) never
+    hides a larger limit already applied."""
+    scope = _scope_pids(run, provider, node)
+    if scope is None:
+        return stored
+    return None if scope == 'max' else int(scope)
 
 
 HEADROOM = 1.1
@@ -246,14 +273,15 @@ def effective_limit(run, provider, cluster, kind, env, want, names=None):
         names = _command(run, [kind, 'get', 'nodes', '--name', cluster], env=env, check=True).stdout.split()
     if not names:
         raise ValueError('The kind cluster has no nodes')
-    return min(target_limit(inspect(run, provider, name)['pidsLimit'], want) for name in names)
+    return min(target_limit(current_pids(run, provider, name, inspect(run, provider, name)['pidsLimit']), want)
+               for name in names)
 
 
 def lowers_limit(run, provider, names, want):
     """Whether reconciling would lower any node's pid limit (an unlimited
     node counts as lowered)."""
     for name in names:
-        current = inspect(run, provider, name)['pidsLimit']
+        current = current_pids(run, provider, name, inspect(run, provider, name)['pidsLimit'])
         if current is None or target_limit(current, want) < current:
             return True
     return False
@@ -292,11 +320,12 @@ def apply(run, provider, cluster, node, want):
     current = inspect(run, provider, node)
     if current['cluster'] != cluster:
         raise ValueError('Kind node container ownership mismatch: ' + node)
-    target = target_limit(current['pidsLimit'], want)
+    pids = current_pids(run, provider, node, current['pidsLimit'])
+    target = target_limit(pids, want)
     args = []
     live = _cgroup(run, provider, node, 'pids.max')
-    changed = current['pidsLimit'] != target or live != str(target)
-    if current['pidsLimit'] is None or current['pidsLimit'] > target or live == 'max' or (live.isdigit() and int(live) > target):
+    changed = pids != target or live != str(target)
+    if pids is None or pids > target or live == 'max' or (live.isdigit() and int(live) > target):
         used = int(_cgroup(run, provider, node, 'pids.current'))
         if used * HEADROOM >= target:
             raise ValueError('Node %s runs %d pids; refusing to lower its pid limit to %d without 10%% headroom'

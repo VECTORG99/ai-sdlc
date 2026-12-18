@@ -212,8 +212,12 @@ Podman 4.9.3 (Ubuntu 24.04) can keep reporting the creation value in
 levels hold the new limit (#1370). The installer therefore verifies the pid
 limit on the live cgroups: inside the node and, for podman, the node's outer
 `libpod-<id>.scope` read on the host from `{{.State.CgroupPath}}`. When the
-scope is readable it decides over a stale inspect value; when it is not, the
-stored value must match as before. A failure names the requested value, the
+scope is readable it decides over a stale inspect value, and it is also the
+current limit for the decisions before the update (the target, whether a
+default would lower a limit, the pid budget), so a stale value never hides a
+larger limit already applied. When it is not readable (docker, a podman
+without `State.CgroupPath`, a path not visible from the installer), the stored
+value decides as before. A failure names the requested value, the
 inspect value, the scope and the inner cgroup, and gives the workaround:
 recreate the cluster with `CONTAINERS_CONF_OVERRIDE` pointing at a
 `containers.conf` whose `[containers]` section sets `pids_limit` to the
