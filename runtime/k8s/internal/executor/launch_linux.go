@@ -662,8 +662,12 @@ var errConfigCopy = errors.New("SCC configuration descriptor unavailable")
 // F_SEAL_SHRINK and F_SEAL_GROW fix its contents and size, F_SEAL_SEAL fixes
 // the seals. Unlike an unlinked regular file — whose inode a same-UID
 // process can still chmod and rewrite through /proc/<pid>/fd — a sealed
-// memfd cannot be altered by any process, whatever descriptor or link it
-// finds (issue #1330).
+// memfd's contents and size cannot be altered by any process, whatever
+// descriptor or link it finds. Seals do not cover metadata: a same-UID
+// process could still chmod the inode, which can deny a run but never
+// substitute the configuration (issue #1330). memfd sealing is a new
+// runtime dependency (kernel 3.17+; supported by gVisor); when it is
+// absent the refresh fails closed and no run starts.
 func sealedConfig(config []byte) (*os.File, error) {
 	fd, err := unix.MemfdCreate("scc-config", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
