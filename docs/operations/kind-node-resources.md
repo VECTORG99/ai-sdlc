@@ -207,6 +207,18 @@ podman 5.8.9 on cgroup v2: after `podman update --pids-limit 8192 --memory 6g
 4 CPUs. A kind node is not restarted with the host, so after a host reboot the
 next `./install.sh local` reconciles the limits anyway.
 
+Podman 4.9.3 (Ubuntu 24.04) can keep reporting the creation value in
+`HostConfig.PidsLimit` after a successful `podman update`, while both cgroup
+levels hold the new limit (#1370). The installer therefore verifies the pid
+limit on the live cgroups: inside the node and, for podman, the node's outer
+`libpod-<id>.scope` read on the host from `{{.State.CgroupPath}}`. When the
+scope is readable it decides over a stale inspect value; when it is not, the
+stored value must match as before. A failure names the requested value, the
+inspect value, the scope and the inner cgroup, and gives the workaround:
+recreate the cluster with `CONTAINERS_CONF_OVERRIDE` pointing at a
+`containers.conf` whose `[containers]` section sets `pids_limit` to the
+requested value.
+
 ## Dependent bounds
 
 The values that depend on the node limit follow it instead of numbers sized

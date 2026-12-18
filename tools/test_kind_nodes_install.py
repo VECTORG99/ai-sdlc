@@ -15,16 +15,26 @@ class FakeNode:
     """A kind node container: stored HostConfig plus its cgroup files."""
 
     def __init__(self, pids=2048, memory=0, nano_cpus=0, cluster='c', used=300, memory_used=10 ** 9, apply=True,
-                 live=None, apply_fields=('--pids-limit', '--memory', '--cpus')):
+                 live=None, apply_fields=('--pids-limit', '--memory', '--cpus'), scope=None, stale_inspect=False):
         self.host = {'PidsLimit': pids, 'Memory': memory, 'NanoCpus': nano_cpus}
         self.labels = {'io.x-k8s.kind.cluster': cluster, 'io.x-k8s.kind.role': 'control-plane'}
         self.used, self.memory_used, self.apply = used, memory_used, apply
         # The live cgroup value; None mirrors the stored HostConfig.
         self.live, self.apply_fields = live, apply_fields
+        # scope: the host-side libpod scope's pids.max, '' for unreadable, or
+        # None for no podman cgroup path; stale_inspect: an update reaches
+        # the cgroups but HostConfig keeps the creation value (#1370).
+        self.scope, self.stale_inspect = scope, stale_inspect
         self.calls = []
 
     def run(self, args, **kwargs):
         self.calls.append(args)
+        if args[0] == 'cat':
+            assert args[1] == '/sys/fs/cgroup/machine.slice/libpod-abc.scope/pids.max', args
+            return SimpleNamespace(stdout=self.scope + '\n' if self.scope else '', returncode=0 if self.scope else 1)
+        if args[1] == 'inspect' and '{{.State.CgroupPath}}' in args:
+            path = '/machine.slice/libpod-abc.scope' if self.scope is not None else ''
+            return SimpleNamespace(stdout=path + '\n', returncode=0)
         if args[1] == 'inspect':
             return SimpleNamespace(stdout=json.dumps(self.host) + '|' + json.dumps(self.labels) + '\n', returncode=0)
         if args[1] == 'exec':
@@ -37,8 +47,15 @@ class FakeNode:
             if self.apply:
                 options = {k: v for k, v in zip(args[2:-1:2], args[3:-1:2]) if k in self.apply_fields}
                 if '--pids-limit' in options:
-                    self.host['PidsLimit'] = int(options['--pids-limit'])
-                    self.live = None
+                    if self.stale_inspect:
+                        self.live = options['--pids-limit']
+                        if self.scope:
+                            self.scope = options['--pids-limit']
+                    else:
+                        self.host['PidsLimit'] = int(options['--pids-limit'])
+                        self.live = None
+                        if self.scope:
+                            self.scope = options['--pids-limit']
                 if '--memory' in options:
                     self.host['Memory'] = int(options['--memory'])
                 if '--cpus' in options:
@@ -246,6 +263,40 @@ class ApplyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'did not apply'):
                 kind_nodes.apply(partial.run, 'podman', 'c', 'c-control-plane', want)
 
+    def test_a_stale_inspect_value_passes_when_the_node_scope_has_the_limit(self):
+        # Podman 4.9 (#1370): the update reaches both cgroup levels while
+        # inspect keeps reporting the creation value.
+        node = FakeNode(scope='2048', stale_inspect=True)
+        report = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
+        self.assertEqual((report['pidsLimit'], node.host['PidsLimit'], node.scope), (8192, 2048, '8192'))
+        # A rerun reconciles the same way instead of failing.
+        self.assertEqual(kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)['pidsLimit'], 8192)
+
+    def test_a_stale_inspect_value_without_a_readable_scope_still_fails(self):
+        node = FakeNode(scope='', stale_inspect=True)
+        with self.assertRaisesRegex(ValueError, 'did not apply.*inspect reports 2048, the node scope unreadable, '
+                                                'inside the node 8192.*CONTAINERS_CONF_OVERRIDE.*pids_limit = 8192'):
+            kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
+
+    def test_the_node_scope_contradicting_inspect_fails(self):
+        # Inspect and the inner cgroup agree, but the outer scope never got
+        # the limit: the effective limit is wrong, so the install stops.
+        node = FakeNode(scope='2048')
+        run = node.run
+
+        def frozen(args, **kwargs):
+            result = run(args, **kwargs)
+            if args[1] == 'update':
+                node.scope = '2048'
+            return result
+        with self.assertRaisesRegex(ValueError, 'did not apply.*inspect reports 8192, the node scope 2048'):
+            kind_nodes.apply(frozen, 'podman', 'c', 'c-control-plane', self.WANT)
+
+    def test_docker_never_reads_a_podman_scope(self):
+        node = FakeNode(pids=None, scope='2048')
+        kind_nodes.apply(node.run, 'docker', 'c', 'c-control-plane', self.WANT)
+        self.assertFalse([c for c in node.calls if c[0] == 'cat' or '{{.State.CgroupPath}}' in c])
+
     def test_every_node_of_the_cluster_is_reconciled(self):
         with tempfile.TemporaryDirectory() as root:
             Path(root, 'cgroup.controllers').write_text('pids memory cpu\n')
@@ -255,7 +306,8 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual([r['node'] for r in reports], ['c-control-plane', 'c-worker', 'c-worker2'])
             self.assertEqual([r['changed'] for r in reports], [True, False, False], 'one shared fake: only the first changed')
             self.assertEqual([u[-1] for u in node.updates()], ['c-control-plane', 'c-worker', 'c-worker2'])
-            self.assertEqual(sum(1 for c in node.calls if c[1] == 'inspect'), 6, 'every node inspected and verified')
+            stored = [c for c in node.calls if c[1] == 'inspect' and '{{.State.CgroupPath}}' not in c]
+            self.assertEqual(len(stored), 6, 'every node inspected and verified')
 
     def test_caps_go_to_workers_and_never_to_a_control_plane_with_workers(self):
         with tempfile.TemporaryDirectory() as root:

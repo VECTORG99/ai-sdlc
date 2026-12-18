@@ -211,6 +211,23 @@ def _cgroup(run, provider, node, name):
     return _command(run, [provider, 'exec', node, 'cat', '/sys/fs/cgroup/' + name]).stdout.strip()
 
 
+def _scope_pids(run, provider, node):
+    """The pid limit of the node's outer cgroup (podman's libpod-<id>.scope),
+    read on the host, or None when it cannot be read (docker, no cgroup path,
+    unreadable file). Podman 4.9 can keep reporting the creation value in
+    HostConfig.PidsLimit after a successful update (#1370), so this is the
+    host-side evidence that the update reached the outer level."""
+    if provider != 'podman':
+        return None
+    found = _command(run, [provider, 'inspect', '--format', '{{.State.CgroupPath}}', node])
+    path = (found.stdout or '').strip() if found.returncode == 0 else ''
+    if not path.startswith('/') or '..' in path.split('/'):
+        return None
+    read = _command(run, ['cat', '/sys/fs/cgroup' + path.rstrip('/') + '/pids.max'])
+    value = (read.stdout or '').strip() if read.returncode == 0 else ''
+    return value or None
+
+
 HEADROOM = 1.1
 
 
@@ -299,11 +316,25 @@ def apply(run, provider, cluster, node, want):
     _command(run, [provider, 'update', *args, node], check=True)
     observed = inspect(run, provider, node)
     cgroup = _cgroup(run, provider, node, 'pids.max')
-    if (observed['pidsLimit'] != target or cgroup != str(target)
+    scope = _scope_pids(run, provider, node)
+    # The live cgroups are the effective limit. When the host-side scope is
+    # readable it decides together with the inner level, so a stale stored
+    # HostConfig value (#1370) does not fail an applied update, and a stored
+    # value the scope contradicts does not pass one that never landed.
+    stored = observed['pidsLimit'] == target if scope is None else scope == str(target)
+    pids_applied = cgroup == str(target) and stored
+    if (not pids_applied
             or (want.get('memory') and observed['memory'] != want['memory'])
             or (want.get('cpus') and observed['cpus'] != want['cpus'])):
-        raise ValueError('The node container %s did not apply its resource limits' % node)
-    return {'node': node, 'pidsLimit': observed['pidsLimit'], 'memory': observed['memory'],
+        detail = ''
+        if not pids_applied:
+            detail = ('; pid limit %d requested, inspect reports %s, the node scope %s, inside the node %s'
+                      % (target, observed['pidsLimit'], scope or 'unreadable', cgroup or 'unreadable'))
+            if provider == 'podman':
+                detail += ('. Workaround: recreate the cluster with CONTAINERS_CONF_OVERRIDE naming a containers.conf '
+                           'whose [containers] section sets pids_limit = %d' % target)
+        raise ValueError('The node container %s did not apply its resource limits%s' % (node, detail))
+    return {'node': node, 'pidsLimit': target, 'memory': observed['memory'],
             'cpus': observed['cpus'], 'changed': changed}
 
 
