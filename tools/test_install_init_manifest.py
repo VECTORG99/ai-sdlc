@@ -1744,6 +1744,8 @@ class OutputTests(unittest.TestCase):
                      'matrix: {v: [17, 21]}}', False),
                     ("strategy: {fail-fast: 'it''s', matrix: {v: [17]}}", False),
                     ('strategy: {x: "unfinished, matrix: {v: [17]}}', False),
+                    ('strategy: {"matr\\u0069x": {v: [17, 21]}}', False),
+                    ('strategy: {? matrix: {v: [17, 21]}}', False),
                     ('strategy: {fail-fast: false} # matrix: {v: [17]}', True)):
                 with self.subTest(writer=writer, strategy=strategy), tempfile.TemporaryDirectory() as directory:
                     root = materialize({'pyproject.toml': '[project]\n',

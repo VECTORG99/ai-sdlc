@@ -590,6 +590,8 @@ def _flow_has_matrix(value):
                 return None
             if depth == 1 and key is not None and not key.strip():
                 key = value[i + 1:j].replace("''", "'") if char == "'" else value[i + 1:j]
+                if char == '"' and '\\' in key:
+                    return None  # an escape this scan does not decode
                 if key == 'matrix' and value[j + 1:].lstrip().startswith(':'):
                     return True
                 key = 'quoted'
@@ -611,6 +613,8 @@ def _flow_has_matrix(value):
                 return True
             key = None
         elif depth == 1 and key is not None:
+            if char == '?' and not key.strip():
+                return None  # an explicit key indicator
             key += char
         i += 1
     return False if depth == 0 else None
