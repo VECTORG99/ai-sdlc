@@ -97,7 +97,7 @@ func TestProcessReportsOriginalTermination(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			defer cancel()
 			tail := &stderrTail{}
-			label, _ := runObserved(ctx, "/bin/sh", t.TempDir(), []string{"PATH=/usr/bin:/bin"}, []string{"-c", tc.script}, tail)
+			label, _ := runObserved(ctx, "/bin/sh", t.TempDir(), []string{"PATH=/usr/bin:/bin"}, []string{"-c", tc.script}, nil, tail)
 			if label != tc.label {
 				t.Fatalf("label %q, want %q", label, tc.label)
 			}
@@ -109,7 +109,7 @@ func TestProcessReportsOriginalTermination(t *testing.T) {
 			}
 		})
 	}
-	if label, err := runObserved(context.Background(), "/nonexistent/scc", t.TempDir(), nil, nil, nil); label != SCCStartFailed || err == nil {
+	if label, err := runObserved(context.Background(), "/nonexistent/scc", t.TempDir(), nil, nil, nil, nil); label != SCCStartFailed || err == nil {
 		t.Fatal("start failure not named", label, err)
 	}
 }
