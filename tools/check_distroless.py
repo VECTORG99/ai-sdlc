@@ -1,4 +1,8 @@
-"""Require explicit nonroot tags and SHA-256 pins on distroless bases."""
+"""Require explicit nonroot tags and SHA-256 pins on distroless bases.
+
+FROM accepts literal images or a single variable with one literal global ARG
+default. Reject other expressions instead of attempting BuildKit expansion.
+"""
 from pathlib import Path
 import re
 import shlex
@@ -9,6 +13,10 @@ PIN = re.compile(r'gcr\.io/distroless/[a-z0-9._/-]+:nonroot@sha256:[0-9a-f]{64}'
 # Same stage grammar as check_apt_retries.STAGE. Keep this CLI standalone.
 STAGE = re.compile(r'(?i)FROM(?:\s+--\S+)*\s+(\S+)(?:\s+AS\s+\S+)?')
 DIRECTIVE = re.compile(r'(?i)\s*#\s*(syntax|check|escape)\s*=\s*(.+?)\s*')
+LITERAL = re.compile(r"""[^\s'"$\\]+""")
+VARIABLE = re.compile(r'\$(?:([A-Za-z_][A-Za-z_0-9]*)|\{([A-Za-z_][A-Za-z_0-9]*)\})')
+UNSUPPORTED = 'unsupported FROM expression'
+REQUIRE_PIN = 'distroless requires :nonroot@sha256:<digest>'
 
 
 def escape_character(lines):
@@ -21,17 +29,28 @@ def escape_character(lines):
     return '\\'
 
 
+def unsafe_pin(image):
+    return image.lower().startswith('gcr.io/distroless/') and not PIN.fullmatch(image)
+
+
 def defaults(line, escape):
     lexer = shlex.shlex(line, posix=True)
     lexer.whitespace_split = True
     lexer.commenters = ''
     lexer.escape = escape
+    # Use shlex for field boundaries, but keep quotes and escapes for the allowlist.
+    offset = 0
     for field in lexer:
-        yield field.partition('=')[2]
+        end = lexer.instream.tell()
+        raw = line[offset:end].strip()
+        offset = end
+        name, _, value = field.partition('=')
+        yield name, value, raw == field and bool(LITERAL.fullmatch(value))
 
 
-def violations(text):
-    """Yield the first line of each unsafe FROM or literal ARG default."""
+def findings(text):
+    arguments = {}
+    global_scope = True
     pending = ''
     lines = text.lstrip('\ufeff').splitlines()
     escape = escape_character(lines)
@@ -48,21 +67,40 @@ def violations(text):
         pending = ''
         stage = STAGE.fullmatch(line.strip())
         if stage:
+            global_scope = False
             image = stage[1]
-            if image[0] in ('"', "'") and image.endswith(image[0]):
-                image = image[1:-1]
-            images = [image]
+            variable = VARIABLE.fullmatch(image)
+            if variable:
+                name = variable[1] or variable[2]
+                # Literal defaults already received the pin check at their ARG line.
+                if not arguments.get(name):
+                    yield start, UNSUPPORTED
+            elif escape in image or not LITERAL.fullmatch(image):
+                yield start, UNSUPPORTED
+            elif unsafe_pin(image):
+                yield start, REQUIRE_PIN
+        elif re.match(r"""(?i)\s*FROM\s+.*['"$\\`]""", line):
+            # Whitespace inside an expression can defeat the single-word stage grammar.
+            global_scope = False
+            yield start, UNSUPPORTED
         elif re.match(r'(?i)\s*ARG\s', line):
-            images = defaults(line, escape)
-        else:
-            continue
-        try:
-            if any(image.lower().startswith('gcr.io/distroless/') and not PIN.fullmatch(image)
-                   for image in images):
-                yield start
-        except ValueError:
-            # An unterminated quote could hide a default. Fail closed.
-            yield start
+            bad_pin = False
+            try:
+                for name, value, literal in defaults(line.split(None, 1)[1], escape):
+                    if global_scope:
+                        arguments[name] = literal and name not in arguments
+                    if unsafe_pin(value):
+                        bad_pin = True
+            except ValueError:
+                # An unterminated quote could hide a default. Fail closed.
+                yield start, UNSUPPORTED
+                continue
+            if bad_pin:
+                yield start, REQUIRE_PIN
+
+
+def violations(text):
+    return (number for number, _ in findings(text))
 
 
 def main():
@@ -73,9 +111,8 @@ def main():
                 name.endswith(('.dockerfile', '.containerfile'))):
             continue
         if path.is_file():
-            for number in violations(path.read_text()):
-                print(f'{path.relative_to(ROOT)}:{number}: distroless requires :nonroot@sha256:<digest>',
-                      file=sys.stderr)
+            for number, reason in findings(path.read_text()):
+                print(f'{path.relative_to(ROOT)}:{number}: {reason}', file=sys.stderr)
                 failed = True
     return int(failed)
 

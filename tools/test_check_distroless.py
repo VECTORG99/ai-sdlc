@@ -60,13 +60,40 @@ class DistrolessTest(unittest.TestCase):
             nested = root / 'service' / 'Containerfile'
             nested.parent.mkdir()
             (root / 'Dockerfile').write_text('FROM scratch\n')
-            for source, status, error in (
+            unsafe = 'gcr.io/distroless/static@sha256:' + 'a' * 64
+            pinned = unsafe.replace('@', ':nonroot@')
+            rejected = (
+                'FROM "gcr.io"/distroless/static@sha256:' + 'a' * 64,
+                'FROM ${BASE:-' + unsafe + '}',
+                'FROM ${BASE:+alpine}',
+                'FROM ${BASE:-${OTHER}}',
+                'ARG REG=gcr.io\nFROM $REG/distroless/static',
+                'ARG BASE\nFROM $BASE',
+                'ARG BASE=alpine\nARG BASE=scratch\nFROM ${BASE}',
+                'ARG BASE="alpine"\nFROM $BASE',
+                'ARG BASE=$OTHER\nFROM $BASE',
+                'FROM scratch\nARG BASE=alpine\nFROM $BASE',
+                r'FROM gcr\.io/distroless/static',
+                'FROM $MISSING',
+                'FROM "alpine linux"',
+                '# escape=`\nFROM gcr`.io/distroless/static',
+            )
+            cases = [
+                (source, 1, f'service/Containerfile:{len(source.splitlines())}: unsupported FROM expression\n')
+                for source in rejected
+            ]
+            cases.extend([
+                (f'FROM {pinned}', 0, ''),
+                (f'ARG BASE={pinned}\nFROM --platform=$TARGETPLATFORM $BASE AS build\n'
+                 'FROM ${BASE}', 0, ''),
                 ('FROM scratch', 0, ''),
                 ('# comment\nARG OTHER=x BASE=gcr.io/distroless/static\nFROM $BASE', 1,
                  'service/Containerfile:2: distroless requires :nonroot@sha256:<digest>\n'),
-            ):
-                nested.write_text(source)
-                result = subprocess.run([sys.executable, script], cwd=root, text=True,
-                                        capture_output=True, timeout=10)
-                self.assertEqual(status, result.returncode, result.stderr)
-                self.assertEqual(error, result.stderr)
+            ])
+            for source, status, error in cases:
+                with self.subTest(source=source):
+                    nested.write_text(source)
+                    result = subprocess.run([sys.executable, script], cwd=root, text=True,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(status, result.returncode, result.stderr)
+                    self.assertEqual(error, result.stderr)
