@@ -189,6 +189,41 @@ class ContainerfileRules(unittest.TestCase):
         ten = "RUN printf 'Acquire::Retries \"10\";' > /etc/apt/apt.conf.d/80retries\n" + INSTALL
         self.assertEqual(findings({'Containerfile': BASE + ten}), [])
 
+    def test_option_names_are_case_insensitive(self):
+        lower_case = "RUN printf 'acquire::retries \"5\";' > /etc/apt/apt.conf.d/80retries\n" + INSTALL
+        self.assertEqual(findings({'Containerfile': BASE + lower_case}), [])
+
+        upper_case = BASE + 'RUN apt-get -o ACQUIRE::RETRIES=3 install -y curl\n'
+        self.assertEqual(findings({'Containerfile': upper_case}), [])
+
+    def test_inline_zero_retries_do_not_cover(self):
+        zero_retries = BASE + 'RUN apt-get -o Acquire::Retries=0 install -y curl\n'
+        found = findings({'Containerfile': zero_retries})
+        self.assertEqual(len(found), 1)
+
+        # apt keeps the last value given for an option.
+        last_two = BASE + 'RUN apt-get -o Acquire::Retries=0 -o Acquire::Retries=2 install -y curl\n'
+        self.assertEqual(findings({'Containerfile': last_two}), [])
+        last_zero = BASE + 'RUN apt-get -o Acquire::Retries=2 -o Acquire::Retries=0 install -y curl\n'
+        self.assertEqual(len(findings({'Containerfile': last_zero})), 1)
+
+    def test_an_inline_zero_overrides_the_config_files(self):
+        found = findings({'Containerfile': BASE + CONFIG + 'RUN apt-get -o acquire::retries=0 install -y curl\n'})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(findings({'Containerfile': BASE + CONFIG + 'RUN apt-get -o Acquire::Retries=2 install\n'}), [])
+
+    def test_a_trailing_comment_is_not_part_of_the_command(self):
+        found = findings({'Containerfile': BASE + 'RUN apt-get install -y curl # -o Acquire::Retries=3\n'})
+        self.assertEqual(len(found), 1)
+
+    def test_values_are_read_as_apt_reads_numbers(self):
+        for value, configured in (('+0', False), ('-1', False), ('0x0', False), ('08', False),
+                                  ('0x2', True), ('05', True), ('+3', True), ('10', True)):
+            inline = BASE + 'RUN apt-get -o Acquire::Retries=%s install -y curl\n' % value
+            self.assertEqual(findings({'Containerfile': inline}) == [], configured, value)
+            written = "RUN printf 'Acquire::Retries \"%s\";' > /etc/apt/apt.conf.d/80retries\n" % value
+            self.assertEqual(findings({'Containerfile': BASE + written + INSTALL}) == [], configured, value)
+
     def test_retry_delay_alone_is_not_configured(self):
         # Acquire::Retries::Delay names another option; it sets no retry count (#1433).
         delay = "RUN printf 'Acquire::Retries::Delay \"true\";' > /etc/apt/apt.conf.d/80retries\n"
