@@ -83,13 +83,11 @@ func TestModuleDirectoriesNeedsAModuleRoot(t *testing.T) {
 		"services/rest-narration": {"services/rest-narration"},
 		// A body declaration below a module root is anchored at it.
 		"rest-villains/src/main/resources": {"rest-villains"},
-		// A directory in no module root below the repository root is no
-		// module, exactly named or not.
-		"config":   nil,
-		"ui":       nil,
-		"security": nil,
-		"src":      nil,
-		"../x":     nil,
+		"config":                           nil,
+		"src":                              nil,
+		"ui":                               nil,
+		"security":                         nil,
+		"../x":                             nil,
 	} {
 		if got := ModuleDirectories(Declaration{Module: module}, quarkusTree); !slices.Equal(got, want) {
 			t.Errorf("%s: %v", module, got)
@@ -407,6 +405,170 @@ func TestScopeFitOutOfScopeDeclarationEdges(t *testing.T) {
 	}
 }
 
+// Issue #1396 (re-audit of #1391): a plain directory named exactly is
+// judged beside the nested module root of the same last segment, never
+// replaced by it. For a body declaration a change inside the exact
+// directory counts as inside; a title scope naming the plain directory
+// names no module at all.
+func TestModuleDirectoriesPlainDirectoryBesideNestedRoot(t *testing.T) {
+	tree := []string{
+		"pom.xml", "config/app.yaml",
+		"services/config/pom.xml", "services/config/src/main/java/C.java",
+		"rest-heroes/pom.xml", "rest-heroes/src/main/java/H.java",
+	}
+	body := Declaration{Module: "config"}
+	if got := ModuleDirectories(body, tree); !slices.Equal(got, []string{"config", "services/config"}) {
+		t.Fatalf("body: %v", got)
+	}
+	for _, changed := range [][]string{
+		{"config/app.yaml"},
+		{"services/config/src/main/java/C.java"},
+		{"config/app.yaml", "services/config/src/main/java/C.java"},
+	} {
+		if ModuleMismatch(body, tree, changed, nil) {
+			t.Errorf("%v refused", changed)
+		}
+	}
+	if !ModuleMismatch(body, tree, []string{"rest-heroes/src/main/java/H.java"}, nil) {
+		t.Fatal("code in another module accepted")
+	}
+	title := Declaration{Module: "config", FromTitle: true}
+	if got := ModuleDirectories(title, tree); got != nil {
+		t.Fatalf("title: %v", got)
+	}
+	if ModuleMismatch(title, tree, []string{"rest-heroes/src/main/java/H.java"}, nil) {
+		t.Fatal("title scope refused")
+	}
+	// The Go shape: a plain api/ package beside web/api/package.json.
+	goTree := []string{"go.mod", "api/types.go", "web/api/package.json", "web/api/src/a.ts", "internal/server/h.go"}
+	if got := ModuleDirectories(Declaration{Module: "api", FromTitle: true}, goTree); got != nil {
+		t.Fatalf("go title: %v", got)
+	}
+	if ModuleMismatch(Declaration{Module: "api", FromTitle: true}, goTree, []string{"internal/server/h.go"}, nil) {
+		t.Fatal("go title scope refused")
+	}
+	goBody := Declaration{Module: "api"}
+	if got := ModuleDirectories(goBody, goTree); !slices.Equal(got, []string{"api", "web/api"}) {
+		t.Fatalf("go body: %v", got)
+	}
+	if ModuleMismatch(goBody, goTree, []string{"api/types.go"}, nil) ||
+		ModuleMismatch(goBody, goTree, []string{"web/api/src/a.ts"}, nil) {
+		t.Fatal("change inside a named directory refused")
+	}
+	if !ModuleMismatch(goBody, goTree, []string{"internal/server/h.go"}, nil) {
+		t.Fatal("go code elsewhere accepted")
+	}
+	single := []string{"pom.xml", "src/App.java", "config/app.yaml"}
+	if ModuleMismatch(Declaration{Module: "src"}, single, []string{"config/app.yaml"}, nil) {
+		t.Fatal("plain src directory triggered a single-module refusal")
+	}
+}
+
+// Issue #1396: an ancestor build file of the declared module (a nested
+// module's parent or aggregator POM) accompanies the change and is never
+// "code elsewhere", like a root build file.
+func TestModuleMismatchExemptsAncestorBuildFiles(t *testing.T) {
+	d := Declaration{Module: "rest-narration"}
+	if got := ModuleDirectories(d, quarkusTree); !slices.Equal(got, []string{"services/rest-narration"}) {
+		t.Fatalf("%v", got)
+	}
+	for name, changed := range map[string][]string{
+		"aggregator pom only":   {"services/pom.xml"},
+		"aggregator and module": {"services/pom.xml", "services/rest-narration/src/main/java/N.java"},
+		"module build file":     {"services/rest-narration/pom.xml"},
+		"root and aggregator":   {"pom.xml", "services/pom.xml"},
+		"aggregator and test":   {"services/pom.xml", "rest-heroes/src/test/java/HTest.java"},
+	} {
+		if ModuleMismatch(d, quarkusTree, changed, nil) {
+			t.Errorf("%s refused", name)
+		}
+	}
+	for name, changed := range map[string][]string{
+		"aggregator plus other code": {"services/pom.xml", "rest-heroes/src/main/java/io/quarkus/sample/superheroes/hero/Hero.java"},
+		"sibling build file":         {"other/pom.xml"},
+		"partial parent name":        {"service/pom.xml"},
+		"other ancestor level":       {"deep/services/pom.xml"},
+		"non-build ancestor file":    {"services/util.java"},
+	} {
+		if !ModuleMismatch(d, quarkusTree, changed, nil) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// The exemption is for build files of the declared module's ancestors:
+	// a deeper ancestor and a direct parent of a two-level module.
+	deep := []string{"pom.xml", "a/b/mod/pom.xml", "a/b/mod/src/M.java", "x/pom.xml", "x/src/X.java"}
+	deepDecl := Declaration{Module: "a/b/mod"}
+	for _, changed := range [][]string{{"a/b/pom.xml"}, {"a/pom.xml"}} {
+		if ModuleMismatch(deepDecl, deep, changed, nil) {
+			t.Errorf("%v refused", changed)
+		}
+	}
+	if !ModuleMismatch(deepDecl, deep, []string{"x/pom.xml"}, nil) {
+		t.Fatal("build file of an unrelated directory accepted")
+	}
+}
+
+// Issue #1396: a build file under src/main/webui (Quinoa) or
+// src/main/resources is a single module's asset tooling, not a module root
+// a title-only declaration names. A body declaration still names it.
+func TestModuleDirectoriesTitleIgnoresAssetBuildFiles(t *testing.T) {
+	for name, tc := range map[string]struct {
+		module  string
+		files   []string
+		code    string
+		bodyDir string
+	}{
+		"quinoa webui": {"webui", []string{"pom.xml", "src/main/java/App.java", "src/main/webui/package.json",
+			"src/main/webui/src/app.ts"}, "src/main/java/App.java", "src/main/webui"},
+		"nested webui": {"webui", []string{"pom.xml", "mod/pom.xml", "mod/src/main/java/A.java",
+			"mod/src/main/webui/package.json"}, "mod/src/main/java/A.java", "mod/src/main/webui"},
+		"under resources": {"tool", []string{"pom.xml", "src/main/java/App.java",
+			"src/main/resources/tool/package.json"}, "src/main/java/App.java", "src/main/resources/tool"},
+		"resources root": {"resources", []string{"pom.xml", "src/main/java/App.java",
+			"src/main/resources/package.json"}, "src/main/java/App.java", "src/main/resources"},
+	} {
+		title := Declaration{Module: tc.module, FromTitle: true}
+		if got := ModuleDirectories(title, tc.files); got != nil {
+			t.Errorf("%s title: %v", name, got)
+		}
+		if ModuleMismatch(title, tc.files, []string{tc.code}, nil) {
+			t.Errorf("%s title scope refused", name)
+		}
+		body := Declaration{Module: tc.module}
+		if got := ModuleDirectories(body, tc.files); !slices.Equal(got, []string{tc.bodyDir}) {
+			t.Errorf("%s body: %v", name, got)
+		}
+		if !ModuleMismatch(body, tc.files, []string{tc.code}, nil) {
+			t.Errorf("%s body declaration not judged", name)
+		}
+	}
+	// Other asset shapes stay module roots for a title scope.
+	if got := ModuleDirectories(Declaration{Module: "static", FromTitle: true},
+		[]string{"pom.xml", "static/package.json", "static/app.js", "src/main/java/App.java"}); !slices.Equal(got, []string{"static"}) {
+		t.Fatalf("static: %v", got)
+	}
+}
+
+// Issue #1396: setup.cfg stays a Python build file that marks a module
+// root here (one entry wider than init-manifest's MODULE_BUILD_FILES), and
+// a declaration name is case-sensitive: a differently-cased name matches
+// no directory, so nothing is judged — a missed catch, never a refusal.
+func TestModuleDirectoriesConsistencyEdges(t *testing.T) {
+	python := []string{"pyproject.toml", "pkg/setup.cfg", "pkg/mod.py", "other/setup.py", "other/mod.py"}
+	if got := ModuleDirectories(Declaration{Module: "pkg"}, python); !slices.Equal(got, []string{"pkg"}) {
+		t.Fatalf("setup.cfg root: %v", got)
+	}
+	if !ModuleMismatch(Declaration{Module: "pkg"}, python, []string{"other/mod.py"}, nil) {
+		t.Fatal("code in another module accepted")
+	}
+	if got := ModuleDirectories(Declaration{Module: "UI-Super-Heroes"}, quarkusTree); got != nil {
+		t.Fatalf("case: %v", got)
+	}
+	if ModuleMismatch(Declaration{Module: "UI-Super-Heroes"}, quarkusTree, pr97, nil) {
+		t.Fatal("differently-cased name refused")
+	}
+}
+
 // Second review round of #1391.
 func TestDeclarationReviewRoundTwo(t *testing.T) {
 	// An unreadable body declaration is no declaration: the title scope
@@ -477,5 +639,29 @@ func TestDeclarationReviewRoundTwo(t *testing.T) {
 		if testPath(p) != want {
 			t.Errorf("testPath(%s) = %v", p, !want)
 		}
+	}
+}
+
+func TestTitleScopeAmbiguousWithAssetTooling(t *testing.T) {
+	for _, name := range []string{"webui", "resources"} {
+		t.Run(name, func(t *testing.T) {
+			asset := "src/main/" + name
+			app := asset + "/src/app.ts"
+			service := "services/" + name
+			files := []string{"pom.xml", asset + "/package.json", app, service + "/pom.xml"}
+			d, ok := DeclaredModule("fix("+name+"): update app", "")
+			if !ok || !d.FromTitle {
+				t.Fatalf("expected title declaration, got %+v", d)
+			}
+			if ModuleMismatch(d, files, []string{app}, nil) {
+				t.Error("ambiguous title refused an asset change")
+			}
+			if got := ModuleDirectories(d, files); got != nil {
+				t.Errorf("ambiguous title resolved to %v", got)
+			}
+			if !ModuleMismatch(Declaration{Module: service, FromTitle: true}, files, []string{app}, nil) {
+				t.Error("qualified service title accepted an asset change")
+			}
+		})
 	}
 }
