@@ -95,3 +95,27 @@ Zot with synthetic history. See the [scope and cleanup contract](../architecture
 It does not install trust or activate the operational pipeline.
 
 The full PostgreSQL suite has a 20-minute per-package ceiling and a 25-minute test-stage ceiling, both constrained by the overall deadline. This accommodates the serial journal fault tests on hosted runners; it does not retry or skip failed tests.
+
+## Pull request CI selection
+
+The quality, local-validation, installer and containers workflows each call
+the same lightweight changes job before starting expensive jobs. GitHub
+Actions cannot share job outputs across separate workflow runs. The selector
+in `tools/ci_changes.py` compares the PR merge tree with its verified base,
+including both sides of renames. Unknown paths, uncertain comparisons, main
+pushes and merge groups run the full matrices. A new or unresolvable build
+branch also defaults to a full image build.
+
+Ordinary Markdown and standalone lint changes skip the expensive jobs.
+Markdown fixtures read by tests still trigger validation. Installer Python
+changes run installer and build fixtures. The Go matrix covers ordinary Go
+changes, while the Docker matrix exercises changes to the validation harness
+and shared inputs. Test-only Go changes can skip image builds. When adding
+a shared input or a test that reads documentation, update the classifier and
+`tools/test_ci_changes.py` together.
+
+The contract and docker-validation checks always report. They require a
+successful classifier and either successful shards or an explicitly planned
+skip. Security scans remain independent of path selection. Run the classifier
+tests as the actionlint workflow does with
+`python3 -m unittest discover -s tools -p test_ci_changes.py -v`.

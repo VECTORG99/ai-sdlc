@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
+import ci_changes
 import execution_shards as shards
 
 
@@ -68,9 +69,6 @@ class ExecutionShardsTest(unittest.TestCase):
 
     def test_local_validation_tracks_shard_inputs(self):
         workflow = Path(__file__).resolve().parents[1] / '.github/workflows/local-validation.yml'
-        filters = [line for line in workflow.read_text().splitlines()
-                   if line.strip().startswith('paths:')]
-        self.assertEqual(len(filters), 2)
-        for line in filters:
-            for filename in (shards.__file__, shards.TABLE, __file__):
-                self.assertIn(f"'tools/{Path(filename).name}'", line)
+        self.assertNotIn('paths:', workflow.read_text())
+        for filename in (shards.__file__, shards.TABLE, __file__):
+            self.assertIn('validation', ci_changes.classify([f'tools/{Path(filename).name}']))

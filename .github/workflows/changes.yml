@@ -1,0 +1,38 @@
+name: CI inputs
+on:
+  workflow_call:
+    outputs:
+      fixtures:
+        value: ${{ jobs.changes.outputs.fixtures }}
+      runtime:
+        value: ${{ jobs.changes.outputs.runtime }}
+      validation:
+        value: ${{ jobs.changes.outputs.validation }}
+      images:
+        value: ${{ jobs.changes.outputs.images }}
+      installer:
+        value: ${{ jobs.changes.outputs.installer }}
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      fixtures: ${{ steps.paths.outputs.fixtures }}
+      runtime: ${{ steps.paths.outputs.runtime }}
+      validation: ${{ steps.paths.outputs.validation }}
+      images: ${{ steps.paths.outputs.images }}
+      installer: ${{ steps.paths.outputs.installer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Existing build branches compare a possibly multi-commit push.
+          fetch-depth: ${{ startsWith(github.ref, 'refs/heads/build/') && '0' || '2' }}
+          persist-credentials: false
+      - id: paths
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I tools/ci_changes.py >> "$GITHUB_OUTPUT"

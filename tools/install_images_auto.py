@@ -44,8 +44,7 @@ REPOSITORY = install_images.REPOSITORY
 WORKFLOW_PATH = '.github/workflows/containers.yml'
 # Release tags (v0.1.0-alpha.2). Branch names and other refs are refused.
 TAG = re.compile(r'v[0-9][0-9A-Za-z.+-]{0,63}')
-# containers.yml publishes on a main push only when one of these paths
-# changes (its `push.paths` filter, checked by the tests). Two commits whose
+# Publication runs on every main push. For fallback lookup, two commits whose
 # entries at these paths are the same Git objects build the same images.
 CONTAINER_INPUTS = (('runtime', 'k8s'), ('tools',), ('install.sh',), ('.github', 'workflows', 'containers.yml'))
 # How many successful main publications created up to a revision's commit are

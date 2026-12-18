@@ -1,6 +1,7 @@
 name: quality
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -10,7 +11,11 @@ concurrency:
   group: quality-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
   console-deployment-kind:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.fixtures != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -34,6 +39,8 @@ jobs:
             ${{ runner.temp }}/console-deployment/test.log
           if-no-files-found: error
   build-foundation-node:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.fixtures != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -70,6 +77,8 @@ jobs:
           path: ${{ runner.temp }}/build-foundation-node.json
           if-no-files-found: error
   build-custody-install:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.fixtures != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -102,6 +111,8 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_model_fixture_*.py' -v
           python3 -m unittest discover -s tools/local_model_service -p 'test_*.py' -v
   contract-tests:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.runtime != 'skip'
     runs-on: ubuntu-latest
     # internal/execution holds most of the suite (real expiry and recovery
     # waits); its tests are split into deterministic shards, each with its
@@ -162,17 +173,24 @@ jobs:
           name: runtime-test-timings-${{ matrix.shard }}
           path: ${{ runner.temp }}/runtime-tests.jsonl
           if-no-files-found: warn
-  # The required "contract" check passes only when every shard passed.
+  # The required "contract" check passes on an intentional skip or when every shard passed.
   contract:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [contract-tests]
+    needs: [changes, contract-tests]
     if: always()
     steps:
       - name: Require every runtime test shard
         env:
+          PLAN: ${{ needs.changes.outputs.runtime }}
+          CHANGES: ${{ needs.changes.result }}
           RESULT: ${{ needs.contract-tests.result }}
-        run: test "$RESULT" = success
+        run: |
+          test "$CHANGES" = success
+          case "$PLAN:$RESULT" in
+            run:success|skip:skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac
   security-log-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 5

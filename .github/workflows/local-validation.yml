@@ -1,15 +1,18 @@
 name: local-validation
 on:
   pull_request:
-    paths: ['tools/validate_runtime.py', 'tools/execution_shards.py', 'tools/execution-test-timings.json', 'tools/test_validate_execution_shards.py', 'tools/test_validate_runtime.py', 'tools/test_validate_feedback_planner.py', 'tools/validate_feedback_planner.py', 'runtime/k8s/internal/store/review_feedback_upgrade_planner_test.go', 'tools/runtime-validation.lock.json', '.github/workflows/local-validation.yml', 'tools/ci_docker_hub_mirror.py']
+  merge_group:
   push:
     branches: [main]
-    paths: ['tools/validate_runtime.py', 'tools/execution_shards.py', 'tools/execution-test-timings.json', 'tools/test_validate_execution_shards.py', 'tools/test_validate_runtime.py', 'tools/test_validate_feedback_planner.py', 'tools/validate_feedback_planner.py', 'runtime/k8s/internal/store/review_feedback_upgrade_planner_test.go', 'tools/runtime-validation.lock.json', '.github/workflows/local-validation.yml', 'tools/ci_docker_hub_mirror.py']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
   validation-part:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.validation != 'skip'
     name: docker-validation (${{ matrix.part }})
     strategy:
       fail-fast: false
@@ -36,14 +39,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   docker-validation:
-    needs: validation-part
+    needs: [changes, validation-part]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require every validation part to pass
-        run: test "${{ needs.validation-part.result }}" = success
+        env:
+          PLAN: ${{ needs.changes.outputs.validation }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULT: ${{ needs.validation-part.result }}
+        run: |
+          test "$CHANGES" = success
+          case "$PLAN:$RESULT" in
+            run:success|skip:skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac
   planner-validation:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.validation != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

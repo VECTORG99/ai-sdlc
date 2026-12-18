@@ -24,10 +24,9 @@
 name: containers
 on:
   pull_request:
-    paths: ['runtime/k8s/**', 'tools/**', 'install.sh', '.github/workflows/containers.yml']
+  merge_group:
   push:
     branches: [main, 'build/**']
-    paths: ['runtime/k8s/**', 'tools/**', 'install.sh', '.github/workflows/containers.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,7 +34,11 @@ concurrency:
   group: containers-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
   images:
+    needs: changes
+    if: always() && !cancelled() && needs.changes.outputs.images != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
