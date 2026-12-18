@@ -112,6 +112,12 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 		{"rest-heroes needs what was ported to rest-villains.", "", "rest-heroes"},
 		{"Picture validation", "The checks were ported to rest-villains; rest-heroes needs them too.", "rest-heroes"},
 		{"Picture validation", "rest-heroes needs what had been added to rest-villains.", "rest-heroes"},
+		{"Picture validation", "The fix has been applied to rest-villains. rest-heroes needs it.", "rest-heroes"},
+		{"Picture validation", "If it was, port to rest-heroes. rest-villains has it.", "rest-heroes"},
+		{"Picture validation", "The fix was not ported to rest-heroes. rest-villains has it.", "rest-heroes"},
+		{"Picture validation", "rest-villains has it but it had not been applied to rest-heroes.", "rest-heroes"},
+		{"Picture validation for rest-villains", "The fix was never backported to rest-heroes.", "rest-heroes"},
+		{"Picture validation", "It hadn't been applied to rest-heroes. rest-villains has it.", "rest-heroes"},
 	} {
 		p := mustBuild(t, Issue{Title: c.title, Body: c.body}, b, m)
 		if target, direction := roles(p); target != c.target || direction != DirectionDirected || p.Valid() != nil {

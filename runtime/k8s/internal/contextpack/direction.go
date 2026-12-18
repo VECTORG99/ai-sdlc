@@ -163,20 +163,30 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 // deterministic heuristic, not an authorization boundary.
 func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool {
 	words := 0
+	past := false
 	for k := j - 1; k >= 0 && words < maxCueWords; k-- {
 		if strings.ContainsAny(text[locs[k][1]:locs[k+1][0]], ".;:!?,\n") || strings.HasSuffix(raw[k], ".") {
-			return false
+			break
 		}
 		w := toks[k]
 		if fillerWords[w] {
 			continue
 		}
+		// Keep looking past "been" for "had not been". The tokenizer
+		// splits contractions such as "hadn't" at the apostrophe.
+		if w == "not" || w == "never" || (w == "t" && k > 0 && strings.HasSuffix(toks[k-1], "n") &&
+			(text[locs[k-1][1]:locs[k][0]] == "'" || text[locs[k-1][1]:locs[k][0]] == "’")) {
+			return false
+		}
 		if pastFrameWords[w] {
-			return true
+			past = true
+			if w != "been" {
+				return true
+			}
 		}
 		words++
 	}
-	return false
+	return past
 }
 
 // orient puts the target module first and reports whether the issue gave a
