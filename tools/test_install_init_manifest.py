@@ -834,7 +834,7 @@ class CiParityTests(unittest.TestCase):
         for body, why in (('    name: "Unit \\"API\\""\n', 'YAML escape'),
                           ("    name: 'it''s'\n", 'YAML escape'),
                           ('    strategy:\n      matrix:\n        v: ["a\\"b"]\n', 'render differently'),
-                          ('    strategy: {matrix: ${{ inputs.matrix }}}\n', 'strategy this scan cannot read')):
+                          ('    strategy: {matrix: {node: [20, 22]}}\n', 'strategy written on one line')):
             with self.subTest(body=body):
                 [job] = self.jobs(head + body + '    steps:\n      - run: go test\n')
                 self.assertEqual((job['contexts'], job['matrix']), (['t'], 'unresolved'))
@@ -1729,14 +1729,12 @@ class OutputTests(unittest.TestCase):
     def test_matrix_writer_syntax(self):
         for writer in (init.init_manifest, init.write_proposal):
             for strategy, resolved in (
-                    ('strategy:\n      "matrix": ${{ fromJSON(inputs.matrix) }}', False),
-                    ("'strategy':\n      'matrix':\n        include: []", False),
-                    ('strategy:\n      "mat\\u0072ix": ${{ inputs.matrix }}', False),
+                    ('strategy: {fail-fast: false}', True),
+                    ('strategy:\n      matrix:\n        include:\n          - os: windows-latest', False),
+                    ('strategy:\n      matrix: ${{ inputs.matrix }}', False),
                     ('strategy: {matrix: {v: [17, 21]}}', False),
-                    ('"strategy":\n      matrix: {v: [17, 21]}', False),
-                    ('"name": Unit\n    strategy:\n      matrix: {v: [17]}', False),
-                    ('"name": Unit\n    strategy:\n      matrix:\n        v: [17]', False),
-                    ('strategy:\n      matrix:\n        "v":\n          - 17', False),
+                    ('strategy :\n      matrix:\n        v: [17]', True),
+                    ('strategy:\n      matrix :\n        v: [17]', True),
                     ('strategy:\n      fail-fast: ${{ inputs.fail }}', True)):
                 with self.subTest(writer=writer, strategy=strategy), tempfile.TemporaryDirectory() as directory:
                     root = materialize({'pyproject.toml': '[project]\n',
@@ -1753,19 +1751,40 @@ class OutputTests(unittest.TestCase):
                                 writer('example/service', output=output, path=root)
                             self.assertEqual(list(Path(directory).iterdir()), [root])
 
-    def test_matrix_requires_readable_runner_and_strategy_options(self):
-        for writer in (init.init_manifest, init.write_proposal):
-            for fields in ('"runs-on":\n      - Windows\n    strategy:',
-                           'runs-on: [self-hosted, Windows]\n    strategy:',
-                           'runs-on: ${{ inputs.os }}\n    strategy:',
-                           'strategy:\n      fail-fast: ${{ inputs.fail }}'):
-                with self.subTest(writer=writer, fields=fields), tempfile.TemporaryDirectory() as directory:
-                    workflow = 'on: [pull_request]\njobs:\n  build:\n    ' + fields + '\n      matrix:\n        v: [17]\n'
-                    root = materialize({'pyproject.toml': '[project]\n', '.github/workflows/test.yml': workflow},
-                                       Path(directory, 'repo'))
-                    with self.assertRaisesRegex(ValueError, 'init-manifest --check'):
-                        writer('example/service', output=Path(directory, 'out.json'), path=root)
-                    self.assertEqual(list(Path(directory).iterdir()), [root])
+    def test_preserve_matrix_contexts_with_unknown_runner(self):
+        for fields, expected in (('name : Unit', 'build (17)'), ('"name": Unit', 'build (17)'),
+                                 ('name: Unit\n      Tests', 'Unit (17)'), ('name: >\n      Unit', '> (17)')):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as directory:
+                workflow = ('on: [pull_request]\njobs:\n  build:\n    ' + fields + '\n    runs-on: ${{ inputs.os }}\n'
+                            '    strategy:\n      fail-fast: ${{ inputs.fail }}\n      matrix:\n        v: [17]\n')
+                root = materialize({'pyproject.toml': '[project]\n', '.github/workflows/test.yml': workflow},
+                                   Path(directory, 'repo'))
+                result = init.init_manifest('example/service', output=Path(directory, 'out.json'), path=root)
+                self.assertEqual(result['document']['merge']['required'][0]['context'], expected)
+                self.assertIn('native CI', ' '.join(result['notes']))
+
+    def test_include_warns_on_override(self):
+        workflow = """on: [pull_request]
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            java: 17
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = materialize({'pyproject.toml': '[project]\n', '.github/workflows/test.yml': workflow},
+                               Path(directory, 'repo'))
+            output = Path(directory, 'out.json')
+            with self.assertRaisesRegex(ValueError, 'native CI'):
+                init.init_manifest('example/service', output=output, path=root)
+            result = init.init_manifest('example/service', output=output, path=root, check='build (17)')
+            review = Path(result['review']).read_text()
+            self.assertIn('native CI', review)
+            self.assertIn('kind baseline', review)
+            self.assertNotIn('gap for build (17)', review)
 
     def test_unknown_runner_parity_in_both_writers(self):
         for writer in (init.init_manifest, init.write_proposal):

@@ -567,11 +567,11 @@ def _child(block, key):
     level = _level(block)
     for index, line in enumerate(block):
         indent = len(line) - len(line.lstrip(' '))
-        if indent != level or not re.fullmatch(r'\s*%s\s*:\s*(#.*)?' % re.escape(key), line):
+        if indent != level or not re.fullmatch(r'\s*%s:\s*(#.*)?' % re.escape(key), line):
             continue
         body = []
         for deeper, item in _significant(block[index + 1:]):
-            if deeper <= indent and not (key == 'runs-on' and deeper == indent and item.lstrip().startswith('- ')):
+            if deeper <= indent:
                 break
             body.append(item)
         return body
@@ -631,49 +631,18 @@ def _inline_list(value):
     return [v for v in items if v.strip()]
 
 
-def _matrix_field(block, key):
-    """Return the inline value or child lines, distinguishing a missing
-    field from a present but unreadable mapping."""
-    level = _level(block)
-    lines = list(_significant(block))
-    for index, (indent, line) in enumerate(lines):
-        if indent != level:
-            continue
-        raw, sep, value = line.strip().partition(':')
-        if raw.startswith(('?', '<<', '{')) or (key == 'matrix' and not sep):
-            return ''
-        if _escaped(raw):
-            return ''  # an escaped key could spell strategy or matrix
-        if raw.strip() in (key, '"' + key + '"', "'" + key + "'"):
-            if raw.strip() != key:
-                return ''
-            if _uncomment(value):
-                if index + 1 < len(lines) and lines[index + 1][0] > level:
-                    return ''  # Never use just the first line of a multiline scalar.
-                return value.strip() if key in ('name', 'runs-on') else _uncomment(value)
-            return _child(block, key) or ''
-    return None
-
-
 def _matrix(block):
     """([(axis, [values])], None), (None, None) when the job has no matrix, or
     (None, why) when the scan cannot expand it."""
-    strategy = _matrix_field(block, 'strategy')
-    if strategy is None:
-        return None, None
-    if isinstance(strategy, str):
-        return None, 'a strategy this scan cannot read'
-    matrix = _matrix_field(strategy, 'matrix')
-    if matrix is None:
-        return None, None
-    if isinstance(matrix, str):
-        return None, 'a computed matrix or a matrix this scan cannot read'
-    # Only inspect sibling options after establishing that a matrix exists.
-    level = _level(strategy)
-    for indent, line in _significant(strategy):
-        if indent == level and not re.fullmatch(r'\s*matrix\s*:.*', line):
-            if not re.fullmatch(r'\s*(?:fail-fast|max-parallel)\s*:\s*(?:true|false|[0-9]+)', _uncomment(line)):
-                return None, 'a strategy option this scan cannot read'
+    strategy = _child(block, 'strategy')
+    if not strategy:
+        level = _level(block)
+        inline = [l for i, l in _significant(block) if i == level and re.match(r'\s*strategy:\s*[^\s#]', l)]
+        return (None, 'a strategy written on one line') if inline else (None, None)
+    matrix = _child(strategy, 'matrix')
+    if not matrix:
+        inline = [l for l in strategy if re.match(r'\s*matrix:\s*\S', l)]
+        return (None, 'a computed matrix') if inline else (None, None)
     lines = list(_significant(matrix))
     axis_indent = lines[0][0]
     axes, current = [], None
@@ -714,40 +683,55 @@ def _check_text_ok(text):
     return bool(text) and _visible(text) == text.strip() and len(text.encode()) <= 128
 
 
+def _runner(block):
+    """Best-effort display label only. Never affect check expansion."""
+    level = _level(block)
+    lines = list(_significant(block))
+    for index, (indent, line) in enumerate(lines):
+        match = re.fullmatch(r'\s*runs-on:\s*(.*)', line)
+        if indent != level or not match:
+            continue
+        value = match.group(1)
+        if _uncomment(value):
+            if index + 1 < len(lines) and lines[index + 1][0] > level:
+                return ''
+            return '' if _escaped(value) else _scalar(value)
+        labels = _child(block, 'runs-on')
+        if all(item.strip().startswith('- ') for item in labels):
+            return ', '.join(_scalar(item.strip()[2:]) for item in labels)
+    return ''
+
+
 def _job(job_id, block):
     level = _level(block)
-    name_field = _matrix_field(block, 'name')
-    name = _scalar(name_field) if isinstance(name_field, str) else None
-    runner_field = _matrix_field(block, 'runs-on')
-    if isinstance(runner_field, list):
-        labels = [item.strip()[2:] for item in runner_field if item.strip().startswith('- ')]
-        runner = ', '.join(map(_scalar, labels)) if len(labels) == len(runner_field) else ''
-        if any(_escaped(label) or label.startswith(('{', '[', '&', '*', '!', '|', '>')) or '${{' in label
-               for label in labels):
-            runner = ''
-    else:
-        runner = _scalar(runner_field or '')
-    reusable = any(indent == level and re.fullmatch(r'\s*uses:\s*\S.*', line)
-                   for indent, line in _significant(block))
+    name, reusable, escaped_name = None, False, False
+    for indent, line in _significant(block):
+        if indent != level:
+            continue
+        match = re.fullmatch(r'\s*name:\s*(.+)', line)
+        if match and name is None:
+            name = _scalar(match.group(1)) or None
+            if _escaped(match.group(1)):
+                escaped_name = True
+        if re.fullmatch(r'\s*uses:\s*\S.*', line):
+            reusable = True
     axes, why = _matrix(block)
+    # The scanner flags every inline strategy, even one with only fail-fast.
+    # Keep its contexts and diagnostics, but reserve refusal for matrices.
     has_matrix = bool(axes or why)
+    if why and not _child(block, 'strategy'):
+        has_matrix = any(
+            indent == level and line.lstrip().startswith('strategy:')
+            and re.search(r"""\bmatrix['"]?\s*:""", _uncomment(line))
+            for indent, line in _significant(block))
+    runner = _runner(block)
     runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
-    unknown_runner = runner_field is not None and (
-        not runner or runner.startswith(('{', '[', '&', '*', '!', '|', '>'))
-        or (isinstance(runner_field, str) and _escaped(runner_field))
-        or ('${{' in runner and not (runner_axis and axes and runner_axis.group(1) in dict(axes))))
-    if unknown_runner:
-        runner = ''
     runners = {}
     contexts, state = [], 'expanded' if axes else ('unresolved' if why else 'none')
-    if isinstance(name_field, str) and _escaped(name_field):
+    if escaped_name:
         why = 'its name uses a YAML escape'
     elif reusable:
         why = 'it calls a reusable workflow, whose checks GitHub reports as "<caller> / <called job>"'
-    elif axes and name_field is not None and (not name or name.startswith(('{', '[', '&', '*', '!', '|', '>'))):
-        why = 'a job name this scan cannot read'
-    elif axes and unknown_runner:
-        why = 'a runs-on value this scan cannot read'
     elif axes:
         combinations = [[]]
         for axis, values in axes:
@@ -814,7 +798,7 @@ def _job(job_id, block):
     runs = [_visible(r)[:MAX_RUN_TEXT] for r in runs if _visible(r)][:MAX_RUNS]
     versions = {k: _visible(v)[:64] for k, v in versions.items() if _visible(v)}
     return {'id': job_id, 'contexts': contexts, 'runs': runs, 'commands': commands, 'versions': versions,
-            'matrix': state, 'hasMatrix': has_matrix, 'unknownRunner': unknown_runner,
+            'matrix': state, 'hasMatrix': has_matrix,
             'runners': runners if state == 'expanded' else {contexts[0]: runner},
             'unresolved': why, 'reusable': reusable}
 
@@ -1141,13 +1125,23 @@ def _choose_job(jobs, ecosystem, notes):
     return candidates[0] if candidates else None
 
 
+PARITY_WARNING = (
+    'WARNING: OS parity gap possible. The runner OS could not be determined as Linux. Please confirm OS parity. '
+    'Keep native CI as a merge requirement. For the kind baseline, set verification.image to a compatible '
+    'Linux image and verification.command to run the portable tests offline. Confirm they pass on the base branch.')
+
+
+def _linux_runner(runner):
+    return re.fullmatch(r'ubuntu-(?:latest|[0-9]{2}\.[0-9]{2})(?:-arm)?', runner, re.I)
+
+
 def _matrix_choice(job, jobs):
     message = ('Cannot determine the matrix checks for %s (%s): %s. '
                'Run init-manifest --check <context> with the exact name shown on a pull request. '
                'For quickstart, review the proposal and pass --project-manifest FILE.'
                % (job['id'], _visible(job['workflow']), job['unresolved']))
-    if job['unknownRunner']:
-        message += ' The runner OS could not be determined. Please confirm OS parity.'
+    if not all(_linux_runner(runner) for runner in job['runners'].values()):
+        message += ' ' + PARITY_WARNING
     choices = []
     for candidate in jobs:
         if candidate['unresolved'] or candidate['filtered']:
@@ -1160,17 +1154,16 @@ def _matrix_choice(job, jobs):
     return ValueError(message)
 
 
-def _runner_notes(job, contexts, notes):
-    for context, runner in job['runners'].items():
-        if context in contexts and job['unknownRunner']:
-            notes.append('The runner OS could not be determined for %s (%s). Please confirm OS parity.'
-                         % (_visible(context), _visible(job['workflow'])))
-        elif context in contexts and '${{' not in runner and re.search(r'(?i)\b(?:windows|macos)\b', runner):
-            notes.append('WARNING: OS parity gap for %s (%s, %s). Keep native CI as a merge requirement. '
-                         'For the kind baseline, set verification.image to a compatible Linux image and '
-                         'verification.command to run the portable tests offline. Confirm they pass on the base '
-                         'branch before delivery. Linux verification cannot cover native OS tests.'
-                         % (_visible(context), _visible(job['workflow']), _visible(runner)[:128]))
+def _runner_notes(jobs, contexts, notes):
+    matches = [(context, job, runner) for job in jobs if not job['unresolved']
+               for context, runner in job['runners'].items() if context in contexts]
+    if not matches:
+        notes.append(PARITY_WARNING)
+        return
+    for context, job, runner in matches:
+        if not _linux_runner(runner):
+            label = _visible(runner)[:128] if runner and '${{' not in runner else 'runner unknown'
+            notes.append('%s (%s, %s). %s' % (_visible(context), _visible(job['workflow']), label, PARITY_WARNING))
 
 
 def _required_checks(found, ecosystem, notes):
@@ -2171,15 +2164,13 @@ def propose_manifest(repository, root, ecosystem=None, modules=None, check=None,
     outside_note = len(notes)
     if check:
         contexts, job = [check], None
-        for candidate in found['workflowJobs']:
-            if not candidate['unresolved']:
-                _runner_notes(candidate, contexts, notes)
+        _runner_notes(found['workflowJobs'], contexts, notes)
     else:
         contexts, job = _required_checks(found, ecosystem, notes)
         if job:
             if require_choice and job['hasMatrix'] and job['unresolved']:
                 raise _matrix_choice(job, found['workflowJobs'])
-            _runner_notes(job, contexts, notes)
+            _runner_notes([job], contexts, notes)
     _anonymous_pull_note(job, containers, notes)
     manifest = {'version': VERSION, 'repository': repository, 'baseBranch': 'main', 'verification': verification,
                 'publication': publication,
