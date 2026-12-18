@@ -1842,7 +1842,7 @@ def _main(argv, stack):
         if args.command == 'local':
             tekton_quotas = quotas
         for worker in nodes['workers']:
-            current = kind_nodes.inspect(run, provider, worker)['pidsLimit']
+            current = kind_nodes.current_pids(run, provider, worker, kind_nodes.inspect(run, provider, worker)['pidsLimit'])
             target = kind_nodes.target_limit(current, node_resources)
             if current is None or target < current:
                 kind_nodes.admitted_pods_fit(run, kubectl, worker, target)

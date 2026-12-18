@@ -180,6 +180,12 @@ class PidBudgetTests(unittest.TestCase):
 class ApplyTests(unittest.TestCase):
     WANT = {'pidsLimit': 8192, 'pidsLimitExplicit': True, 'memory': None, 'cpus': None}
 
+    def setUp(self):
+        # Never read the real host's cgroups; tests that model a scope use scoped().
+        unreadable = patch.object(kind_nodes, '_host_read', side_effect=FileNotFoundError)
+        unreadable.start()
+        self.addCleanup(unreadable.stop)
+
     def test_sets_and_verifies_the_pid_limit_once(self):
         node = FakeNode()
         report = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)
@@ -329,6 +335,21 @@ class ApplyTests(unittest.TestCase):
             with patch.object(kind_nodes, '_host_read', lambda p: '2048\n'):
                 self.assertEqual(kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT)['pidsLimit'],
                                  8192, path)
+
+    def test_a_scope_value_that_is_not_a_limit_is_unreadable(self):
+        for value in ('garbage', '-1', '8192 extra', ''):
+            node = FakeNode()
+            with patch.object(kind_nodes, '_host_read', lambda p, v=value: v + '\n'):
+                self.assertIsNone(kind_nodes._scope_pids(node.run, 'podman', 'c-control-plane'), value)
+                self.assertEqual(kind_nodes.current_pids(node.run, 'podman', 'c-control-plane', 2048), 2048)
+
+    def test_lowering_to_a_limit_only_the_scope_shows_needs_headroom(self):
+        # The scope holds 16384 (inspect stale at 2048, inner cgroup 8192):
+        # an explicit 8192 lowers it, so the pid headroom gate applies.
+        busy = FakeNode(scope='16384', stale_inspect=True, live='8192', used=7500)
+        with scoped(busy), self.assertRaisesRegex(ValueError, 'refusing to lower'):
+            kind_nodes.apply(busy.run, 'podman', 'c', 'c-control-plane', self.WANT)
+        self.assertEqual(busy.updates(), [])
 
     def test_the_node_scope_contradicting_inspect_fails(self):
         # Inspect and the inner cgroup agree, but the outer scope never got
@@ -720,6 +741,15 @@ class InstallerWiringTests(unittest.TestCase):
             self.assertEqual(fit.call_args.args[2:], ('c-worker', 8192))
             with self.assertRaises(self.Reached):
                 self.drive(['local'], workers=2, node_limit=16384)  # a default keeps 16384: nothing is lowered
+
+    def test_lowering_workers_uses_the_scope_over_a_stale_inspect_value(self):
+        # Podman 4.9 (#1370): inspect still reports 2048 while the scope holds
+        # 16384, so an explicit 8192 lowers the worker and its pods are checked.
+        with patch.object(kind_nodes, 'admitted_pods_fit', side_effect=ValueError('admitted pods')) as fit, \
+                patch.object(kind_nodes, '_scope_pids', return_value='16384'):
+            with self.assertRaisesRegex(ValueError, 'admitted pods'):
+                self.drive(['local', '--node-pids-limit', '8192'], workers=2, node_limit=2048)
+            self.assertEqual(fit.call_args.args[2:], ('c-worker', 8192))
 
     def test_shared_storage_spreads_ci_with_rwx_caches(self):
         full = {}
