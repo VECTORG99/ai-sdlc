@@ -36,7 +36,8 @@ class DistrolessTest(unittest.TestCase):
             '# ordinary comment\n# escape=`\nFROM \\\ngcr.io/distroless/static')))
 
     def test_copy_text_and_following_stage(self):
-        self.assertEqual([5], list(violations(
+        # The document line is reported too (fail closed); the real stage is never lost.
+        self.assertEqual([3, 5], sorted(violations(
             'FROM scratch\nCOPY <<EOF /doc\nFROM gcr.io/distroless/static is unsafe\n'
             'EOF\nFROM gcr.io/distroless/static AS final')))
 
@@ -48,6 +49,8 @@ class DistrolessTest(unittest.TestCase):
             'FROM busybox\nCOPY <<EOF-DOC /x\ndata\nEOF-DOC\nFROM gcr.io/distroless/static')))
         self.assertEqual([3], list(violations(
             "FROM busybox\nRUN echo '<<EOF'\nFROM gcr.io/distroless/static")))
+        self.assertEqual([5], list(violations(
+            'FROM busybox\nCOPY <<#EOF /x\ndata\\\n#EOF\nFROM gcr.io/distroless/static')))
 
     def test_argument_prefix_expression_is_refused(self):
         self.assertEqual([2], list(violations('ARG REGISTRY=gcr.io\nFROM ${REGISTRY}/distroless/static')))

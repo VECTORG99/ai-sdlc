@@ -71,7 +71,7 @@ def instructions(lines, escape):
         yield start, pending
 
 
-def findings(text):
+def _logical_findings(text):
     arguments = {}
     global_scope = True
     lines = text.lstrip('\ufeff').splitlines()
@@ -109,6 +109,23 @@ def findings(text):
                 continue
             if bad_pin:
                 yield start, REQUIRE_PIN
+
+
+PHYSICAL_STAGE = re.compile(r'(?i)\s*FROM(?:\s+--\S+)*\s+(\S+)')
+
+
+def findings(text):
+    """Logical findings, plus an independent backstop over physical lines: any
+    line that itself starts like FROM with an unpinned distroless image is
+    reported, whatever continuation, comment or heredoc parsing decided."""
+    reported = []
+    for number, reason in _logical_findings(text):
+        reported.append(number)
+        yield number, reason
+    for number, raw in enumerate(text.lstrip('\ufeff').splitlines(), 1):
+        stage = PHYSICAL_STAGE.match(raw)
+        if stage and number not in reported and unsafe_pin(stage[1]):
+            yield number, REQUIRE_PIN
 
 
 def violations(text):
