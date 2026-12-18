@@ -12,21 +12,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ChangesTest(unittest.TestCase):
-    def run_selector(self, delta=b'README.md\0', event='pull_request', **env):
+    def run_selector(self, delta=b'README.md\0', event='pull_request', sources=None, **env):
         with tempfile.TemporaryDirectory() as directory:
             git = Path(directory) / 'git'
             git.write_text("""#!/bin/sh
 set -eu
 case "$*" in
+  'ls-files -z -- '*) cat sources ;;
   'rev-parse HEAD^1 HEAD^2') printf '%s\\n' base head ;;
   'diff --no-renames --name-only -z HEAD^1 HEAD --') cat delta ;;
-  'diff --no-renames --name-only -z aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD -- runtime/k8s/ tools/ install.sh .github/workflows/containers.yml') cat delta ;;
   *) exit 2 ;;
 esac
 """)
             git.chmod(0o755)
             if delta is not None:
                 (git.parent / 'delta').write_bytes(delta)
+            if sources:
+                for name, content in sources.items():
+                    target = git.parent / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content)
+                (git.parent / 'sources').write_bytes(b''.join(
+                    name.encode() + b'\0' for name in sources))
             settings = dict(os.environ, PATH=directory + ':' + os.environ['PATH'],
                             GITHUB_EVENT_NAME=event, HEAD_SHA='head', BASE_SHA='base')
             settings.update(env)
@@ -37,29 +44,50 @@ esac
             self.assertLessEqual(set(rows.values()), {'run', 'skip'})
             return {job for job in rows if rows[job] == 'run'}
 
-    def test_pr_inputs(self):
-        for path, expected in {
-            'AGENTS.md': set(),
-            'docs/guide.md': set(),
-            'docs/operations/openshift.md': {'installer'},
-            'tools/kind_nodes.py': {'installer', 'fixtures'},
-            'tools/test_check_apt_retries.py': set(),
-            'tools/install_init_manifest.py': {'installer', 'fixtures'},
-            'tools/validate_runtime.py': {'validation'},
-            'runtime/k8s/internal/forge/client_test.go': {'runtime'},
-            'runtime/k8s/internal/store/store.go': ci.ALL - {'validation'},
-            'runtime/k8s/deploy/chart.yaml': ci.ALL - {'validation'},
-        }.items():
-            with self.subTest(path=path):
-                self.assertEqual(self.run_selector(path.encode() + b'\0'), expected)
+    def test_only_homogeneous_safe_changes_skip(self):
+        self.assertEqual(self.run_selector(b'README.md\0docs/guide.md\0'), set())
+        for delta in (
+            b'runtime/k8s/internal/store/deleted_test.go\0',
+            b'runtime/k8s/internal/store/a_test.go\0runtime/k8s/internal/store/b_test.go\0',
+            b'runtime/k8s/internal/store/a_test.go\0docs/a.md\0',
+            b'runtime/k8s/internal/store/migrations/001.sql\0',
+            b'tools/unknown.py\0', b'tools/validate_runtime.py\0',
+            b'tools/execution_shards.py\0',
+            b'tools/test_check_apt_retries.py\0',
+            b'docs/quickstart.md\0', b'docs/operations/openshift.md\0',
+            b'docs/testdata/example.md\0', b'docs/a.go\0', b'spec/a.md\0',
+            b'deploy/a.md\0', b'runtime/a.md\0', b'.github/workflows/a.md\0',
+        ):
+            with self.subTest(delta=delta):
+                self.assertEqual(self.run_selector(delta), ci.ALL)
 
-    def test_build_branch_publication_scope(self):
-        env = dict(event='push', GITHUB_REF='refs/heads/build/demo', BEFORE_SHA='a' * 40)
-        self.assertEqual(self.run_selector(b'', **env), ci.ALL - {'images'})
-        self.assertEqual(self.run_selector(b'tools/install.py\0', **env), ci.ALL)
-        self.assertEqual(self.run_selector(None, **env), ci.ALL)
-        env['GITHUB_REF'] = 'refs/heads/main'
-        self.assertEqual(self.run_selector(b'', **env), ci.ALL)
+    def test_tools_require_positive_evidence(self):
+        tool = 'tools/test_real_controller.py'
+        delta = tool.encode() + b'\0'
+        workflow = '.github/workflows/quality.yml'
+        sources = {workflow: 'run: python3 tools/validate_runtime.py',
+                   'tools/validate_runtime.py': 'from execution_shards import discover',
+                   tool: 'pass'}
+        self.assertEqual(self.run_selector(delta, sources=sources), set())
+        self.assertEqual(self.run_selector(delta), ci.ALL)
+        self.assertEqual(self.run_selector(b'README.md\0' + delta, sources=sources), ci.ALL)
+        for path, call in (
+            (workflow, 'python3 -m unittest discover -s tools -p "test_real*.py"'),
+            (workflow, 'python3 -m unittest discover -s tools -p "$PATTERN"'),
+            (workflow, 'python3 -m unittest   discover -s tools -p "test_*.py"'),
+            (workflow, 'python3 -m unittest discover -s tools -p "test_*.py'),
+            ('tools/validate_runtime.py', 'import test_real_controller'),
+            ('runtime/check_test.go', 'exec.Command("python3", "tools/test_real_controller.py")'),
+            ('Containerfile', 'COPY tools/test_real_controller.py /app/'),
+        ):
+            with self.subTest(call=call):
+                self.assertEqual(self.run_selector(delta, sources={**sources, path: call}), ci.ALL)
+
+    def test_repository_inputs(self):
+        self.assertEqual(ci.standalone_tools(), {f'tools/{name}.py' for name in ci.CANDIDATES})
+        for path in ('tools/execution_shards.py', 'tools/validate_runtime.py',
+                     'tools/test_install_images.py', 'tools/check_apt_retries.py'):
+            self.assertEqual(ci.classify([path]), ci.ALL)
 
     def test_full_matrix(self):
         for event in ('push', 'merge_group', 'workflow_dispatch', 'unknown'):

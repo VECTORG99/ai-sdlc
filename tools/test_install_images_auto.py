@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -546,13 +547,12 @@ class ClientTests(unittest.TestCase):
             with self.assertRaises(auto.InstallerRevisionUnknown):
                 auto.checkout_fingerprint('0' * 40, root)
 
-    def test_publication_covers_every_fingerprint_input(self):
+    def test_container_inputs_match_the_publication_path_filter(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/containers.yml').read_text()
         push = workflow[workflow.index('\n  push:'):workflow.index('\n  workflow_dispatch:')]
-        self.assertIn('branches: [main,', push)
-        self.assertNotIn('paths', push)
-        self.assertEqual({'/'.join(parts) for parts in auto.CONTAINER_INPUTS},
-                         {'runtime/k8s', 'tools', 'install.sh', '.github/workflows/containers.yml'})
+        paths = re.search(r"paths: \[([^\]]+)\]", push).group(1)
+        declared = {item.strip().strip("'").removesuffix('/**') for item in paths.split(',')}
+        self.assertEqual(declared, {'/'.join(parts) for parts in auto.CONTAINER_INPUTS})
 
 
 class CommandLineTests(Base):

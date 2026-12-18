@@ -102,17 +102,17 @@ The quality, local-validation, installer and containers workflows each call
 the same lightweight changes job before starting expensive jobs. GitHub
 Actions cannot share job outputs across separate workflow runs. The selector
 in `tools/ci_changes.py` compares the PR merge tree with its verified base,
-including both sides of renames. Unknown paths, uncertain comparisons, main
-pushes and merge groups run the full matrices. A new or unresolvable build
-branch also defaults to a full image build.
+including both sides of renames. Unknown paths, mixed classes, uncertain
+comparisons and merge groups run the full matrices. Image publication and
+signing retain their existing branch and path filters.
 
-Ordinary Markdown and standalone lint changes skip the expensive jobs.
-Markdown fixtures read by tests still trigger validation. Installer Python
-changes run installer and build fixtures. The Go matrix covers ordinary Go
-changes, while the Docker matrix exercises changes to the validation harness
-and shared inputs. Test-only Go changes can skip image builds. When adding
-a shared input or a test that reads documentation, update the classifier and
-`tools/test_ci_changes.py` together.
+Only Markdown outside protected trees and standalone Python tools can skip
+the expensive jobs. Markdown used by runtime and installer tests stays in
+the full matrix. The selector checks reviewed Python candidates against
+tracked scripts, Go sources, image recipes and workflow discovery patterns.
+New tools require a dependency review before inclusion. Keep the selector
+and its tests in sync when adding documentation fixtures or dynamic callers.
+Go changes, including test deletions, and migrations run all checks.
 
 The contract and docker-validation checks always report. They require a
 successful classifier and either successful shards or an explicitly planned

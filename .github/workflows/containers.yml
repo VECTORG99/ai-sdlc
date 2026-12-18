@@ -27,6 +27,7 @@ on:
   merge_group:
   push:
     branches: [main, 'build/**']
+    paths: ['runtime/k8s/**', 'tools/**', 'install.sh', '.github/workflows/containers.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,6 +36,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/changes.yml
   images:
     needs: changes

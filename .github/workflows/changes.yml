@@ -27,12 +27,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Existing build branches compare a possibly multi-commit push.
-          fetch-depth: ${{ startsWith(github.ref, 'refs/heads/build/') && '0' || '2' }}
+          fetch-depth: 2
           persist-credentials: false
       - id: paths
         env:
-          BEFORE_SHA: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 -I tools/ci_changes.py >> "$GITHUB_OUTPUT"
