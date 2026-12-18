@@ -1819,6 +1819,9 @@ class OutputTests(unittest.TestCase):
                'anchor, alias or tag')
         yield header + "name: '*label'\n    steps: [{run: echo ok}]", None
         yield header + '&field name: Unit\n    steps: [{run: echo ok}]', 'anchor, alias or tag'
+        for key in ('&m matrix', '!!str matrix'):
+            yield (header + 'name: Unit\n    strategy: {' + key + ': {v: [17, 21]}}\n    steps: [{run: echo ok}]',
+                   'strategy written on one line')
         yield header + 'runs-on: ubuntu-latest\n    &k name: Unit\n    steps: [{run: echo ok}]', 'anchor, alias or tag'
         for item in ('a:!b', 'a:*b', 'a:&b', 'a:b'):
             for quoted in (item, "'%s'" % item, '"%s"' % item):

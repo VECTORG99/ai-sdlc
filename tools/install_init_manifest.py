@@ -638,6 +638,8 @@ def _flow_has_matrix(value):
         elif depth == 1 and key is not None:
             if char == '?' and not key.strip():
                 return None  # an explicit key indicator
+            if char in '&*!' and not key.strip():
+                return None  # a node property can decorate or rename the key
             key += char
         i += 1
     return False if depth == 0 else None
