@@ -834,7 +834,7 @@ class CiParityTests(unittest.TestCase):
         for body, why in (('    name: "Unit \\"API\\""\n', 'YAML escape'),
                           ("    name: 'it''s'\n", 'YAML escape'),
                           ('    strategy:\n      matrix:\n        v: ["a\\"b"]\n', 'render differently'),
-                          ('    strategy: {matrix: {node: [20, 22]}}\n', 'strategy written on one line')):
+                          ('    strategy: {matrix: ${{ inputs.matrix }}}\n', 'strategy this scan cannot read')):
             with self.subTest(body=body):
                 [job] = self.jobs(head + body + '    steps:\n      - run: go test\n')
                 self.assertEqual((job['contexts'], job['matrix']), (['t'], 'unresolved'))
@@ -1726,6 +1726,39 @@ class OutOfScopeModuleTests(unittest.TestCase):
 
 
 class OutputTests(unittest.TestCase):
+    def test_matrix_writer_syntax(self):
+        for writer in (init.init_manifest, init.write_proposal):
+            for strategy, resolved in (
+                    ('strategy:\n      "matrix": ${{ fromJSON(inputs.matrix) }}', False),
+                    ("'strategy':\n      'matrix':\n        include: []", False),
+                    ('strategy:\n      "mat\\u0072ix": ${{ inputs.matrix }}', False),
+                    ('strategy: {matrix: {v: [17, 21]}}', True),
+                    ('"strategy":\n      matrix: {v: [17, 21]}', True)):
+                with self.subTest(writer=writer, strategy=strategy), tempfile.TemporaryDirectory() as directory:
+                    root = materialize({'pyproject.toml': '[project]\n',
+                                        '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n    '
+                                        + strategy + '\n    runs-on: ubuntu-latest\n'}, Path(directory, 'repo'))
+                    output = Path(directory, 'out.json')
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        if resolved:
+                            writer('example/service', output=output, path=root)
+                            checks = json.loads(output.read_text())['merge']['required']
+                            self.assertEqual([c['context'] for c in checks], ['build (17)', 'build (21)'])
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'init-manifest --check'):
+                                writer('example/service', output=output, path=root)
+                            self.assertEqual(list(Path(directory).iterdir()), [root])
+
+    def test_block_runner_parity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = materialize({'pyproject.toml': '[project]\n',
+                                '.github/workflows/test.yml': 'on: [pull_request]\njobs:\n  build:\n'
+                                '    runs-on:\n      - self-hosted\n      - "Windows" # native\n'}, directory)
+            for check in (None, 'build'):
+                with self.subTest(check=check):
+                    _, notes = init.propose_manifest('example/service', root, check=check)
+                    self.assertTrue(any('parity gap' in n and 'Windows' in n for n in notes))
+
     def test_implicit_windows_job_keeps_native_requirement(self):
         files = dict(FIXTURES['python'])
         files['.github/workflows/tests.yml'] = 'on: [pull_request]\njobs:\n  native:\n    runs-on: windows-2022\n'
@@ -1757,7 +1790,9 @@ jobs:
             '.github/workflows/tests.yml': """on: [pull_request]
 jobs:
   tests:
-    runs-on: "windows-latest" # native
+    runs-on: # native
+      - self-hosted
+      - "windows-latest"
     steps:
       - run: ./native.ps1
 """,
@@ -1771,7 +1806,7 @@ jobs:
                     init.main(args)
                 self.assertFalse(output.exists())
                 self.assertFalse(init.issue_form_path(output).exists())
-                for choice in ('tests (tests.yml, windows-latest)', 'package (macos-14) (release.yml, macos-14)',
+                for choice in ('tests (tests.yml, self-hosted, windows-latest)', 'package (macos-14) (release.yml, macos-14)',
                                'package (ubuntu-latest) (release.yml, ubuntu-latest)'):
                     self.assertIn(choice, str(error.exception))
                 self.assertEqual(init.main(args + ['--check', 'tests']), 0)
@@ -1874,7 +1909,7 @@ jobs:
 
     def test_quickstart_seam_writes_the_proposal(self):
         import install_quickstart
-        self.assertIs(install_quickstart.seam('manifest'), init.write_proposal)
+        self.assertIs(install_quickstart.seam('manifest'), init.prepare_proposal)
         with tempfile.TemporaryDirectory() as directory:
             root = materialize(FIXTURES['go'], Path(directory, 'repo'))
             stderr = io.StringIO()
@@ -1892,12 +1927,14 @@ jobs:
             def proposal(repository, output, force=False, keep_existing_form=False):
                 calls.append(force)
                 self.assertTrue(keep_existing_form)
-                output.write_text('{}')
-                output.with_name(output.name + '.review.md').write_text('# REVIEW BEFORE USE')
-                form = output.with_name(output.name + '.issue-form.yml')
-                if not form.exists():
-                    form.write_text('name: ai-sdlc change\n')
-                return output
+                def write():
+                    output.write_text('{}')
+                    output.with_name(output.name + '.review.md').write_text('# REVIEW BEFORE USE')
+                    form = output.with_name(output.name + '.issue-form.yml')
+                    if not form.exists():
+                        form.write_text('name: ai-sdlc change\n')
+                    return output
+                return write
 
             answers = {'profile': 'maintenance', 'repository': 'example/x', 'generateManifest': True,
                        'images': str(workdir / 'images.lock.json')}

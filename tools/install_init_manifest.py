@@ -44,7 +44,8 @@ Functions for the quickstart wizard (Q1):
     checkout(repository, path=None) -> context manager yielding a Path
     init_manifest(repository, path=None, output=None, force=False, ecosystem=None,
                   modules=None, check=None) -> dict
-    write_proposal(repository, output, path=None, force=False, keep_existing_form=False) -> Path   (quickstart seam)
+    write_proposal(repository, output, path=None, force=False, keep_existing_form=False) -> Path
+    prepare_proposal(...) -> deferred writer (quickstart seam)
     issue_form(repository, modules=()) -> str      (the target repository's issue form, #1340)
 
 Beside the manifest it also writes `<manifest>.issue-form.yml`, a GitHub
@@ -59,6 +60,7 @@ what is out of scope.
 import argparse
 from contextlib import contextmanager
 import fnmatch
+from functools import partial
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -565,11 +567,11 @@ def _child(block, key):
     level = _level(block)
     for index, line in enumerate(block):
         indent = len(line) - len(line.lstrip(' '))
-        if indent != level or not re.fullmatch(r'\s*%s:\s*(#.*)?' % re.escape(key), line):
+        if indent != level or not re.fullmatch(r'\s*%s\s*:\s*(#.*)?' % re.escape(key), line):
             continue
         body = []
         for deeper, item in _significant(block[index + 1:]):
-            if deeper <= indent:
+            if deeper <= indent and not (key == 'runs-on' and deeper == indent and item.lstrip().startswith('- ')):
                 break
             body.append(item)
         return body
@@ -629,18 +631,75 @@ def _inline_list(value):
     return [v for v in items if v.strip()]
 
 
+def _flow_fields(value):
+    """Split a simple flow mapping at top-level commas. Leave list values
+    intact for the same scalar checks used by block matrices."""
+    if not value.startswith('{') or not value.endswith('}') or '${{' in value:
+        return None
+    fields, stack, quote, start = {}, [], None, 1
+    for index, char in enumerate(value[1:], 1):
+        if quote:
+            if char == '\\':
+                return None
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char in '[{':
+            stack.append(']' if char == '[' else '}')
+        elif char in ']}' and stack:
+            if char != stack.pop():
+                return None
+        elif not stack and (char == ',' or index == len(value) - 1):
+            key, sep, raw = value[start:index].partition(':')
+            key = key.strip()
+            if not sep or _escaped(key) or not re.fullmatch(r"""(["']?)[\w-]+\1""", key):
+                return None
+            key = _scalar(key)
+            if key in fields or not raw.strip():
+                return None
+            fields[key] = raw.strip()
+            start = index + 1
+    return fields if start == len(value) else None
+
+
+def _matrix_field(block, key):
+    """Return the inline value or child lines, distinguishing a missing
+    field from a present but unreadable mapping."""
+    level = _level(block)
+    for indent, line in _significant(block):
+        if indent != level:
+            continue
+        raw, sep, value = line.strip().partition(':')
+        if key == 'matrix' and (not sep or raw.startswith(('{', '<<'))):
+            return ''
+        if _escaped(raw):
+            return ''  # an escaped key could spell strategy or matrix
+        if raw.strip() in (key, '"' + key + '"', "'" + key + "'"):
+            return _uncomment(value) or _child(block, raw.strip()) or ''
+    return None
+
+
 def _matrix(block):
     """([(axis, [values])], None), (None, None) when the job has no matrix, or
     (None, why) when the scan cannot expand it."""
-    strategy = _child(block, 'strategy')
-    if not strategy:
-        level = _level(block)
-        inline = [l for i, l in _significant(block) if i == level and re.match(r'\s*strategy:\s*[^\s#]', l)]
-        return (None, 'a strategy written on one line') if inline else (None, None)
-    matrix = _child(strategy, 'matrix')
-    if not matrix:
-        inline = [l for l in strategy if re.match(r'\s*matrix:\s*\S', l)]
-        return (None, 'a computed matrix') if inline else (None, None)
+    strategy = _matrix_field(block, 'strategy')
+    if strategy is None:
+        return None, None
+    if isinstance(strategy, str):
+        fields = _flow_fields(strategy)
+        if fields is None:
+            return None, 'a strategy this scan cannot read'
+        matrix = fields.get('matrix')
+    else:
+        matrix = _matrix_field(strategy, 'matrix')
+    if matrix is None:
+        return None, None
+    if isinstance(matrix, str):
+        fields = _flow_fields(matrix)
+        if not fields:
+            return None, 'a computed matrix or a matrix this scan cannot read'
+        matrix = [key + ': ' + value for key, value in fields.items()]
     lines = list(_significant(matrix))
     axis_indent = lines[0][0]
     axes, current = [], None
@@ -683,13 +742,14 @@ def _check_text_ok(text):
 
 def _job(job_id, block):
     level = _level(block)
-    runner = ''
+    runner = ', '.join(_scalar(item.strip()[1:]) for item in _child(block, 'runs-on')
+                       if item.strip().startswith('- '))
     name, reusable, escaped_name = None, False, False
     for indent, line in _significant(block):
         if indent != level:
             continue
         runs_on = re.fullmatch(r'\s*runs-on:\s*(.+)', line)
-        if runs_on:
+        if runs_on and _uncomment(runs_on.group(1)):
             runner = _scalar(runs_on.group(1))
         match = re.fullmatch(r'\s*name:\s*(.+)', line)
         if match and name is None:
@@ -700,9 +760,6 @@ def _job(job_id, block):
             reusable = True
     axes, why = _matrix(block)
     has_matrix = bool(axes or why)
-    if why == 'a strategy written on one line':
-        has_matrix = any(indent == level and re.match(r'\s*strategy:.*\bmatrix\b', line)
-                         for indent, line in _significant(block))
     runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
     runners = {}
     contexts, state = [], 'expanded' if axes else ('unresolved' if why else 'none')
@@ -1105,7 +1162,8 @@ def _choose_job(jobs, ecosystem, notes):
 
 def _matrix_choice(job, jobs):
     message = ('Cannot determine the matrix checks for %s (%s): %s. '
-               'Pass --check with an exact context shown on a pull request before creating the merge ruleset.'
+               'Run init-manifest --check <context> with the exact name shown on a pull request. '
+               'For quickstart, review the proposal and pass --project-manifest FILE.'
                % (job['id'], _visible(job['workflow']), job['unresolved']))
     choices = []
     for candidate in jobs:
@@ -2516,6 +2574,13 @@ def init_manifest(repository, path=None, output=None, force=False, ecosystem=Non
     """Inspect, propose, validate and write. Returns
     {'manifest': path, 'review': path, 'notes': [...], 'document': manifest,
      'issueForm': path or None, 'issueFormInstructions': [...]}."""
+    write = _prepare_manifest(repository, path, output, force, ecosystem, modules, check,
+                              issue_form_file, keep_existing_form)
+    return write()
+
+
+def _prepare_manifest(repository, path, output, force, ecosystem, modules, check, issue_form_file, keep_existing_form):
+    """Inspect once and defer publication until quickstart's other generators succeed."""
     if not isinstance(repository, str) or not project_install.REPOSITORY.fullmatch(repository.lower()):
         raise ValueError('Repository must be OWNER/REPO')
     output = Path(output) if output else Path(repository.lower().split('/', 1)[1] + '.project.json')
@@ -2529,6 +2594,12 @@ def init_manifest(repository, path=None, output=None, force=False, ecosystem=Non
         manifest, notes = propose_manifest(repository, root, ecosystem=ecosystem, modules=modules, check=check,
                                            require_choice=True)
         found = inspect_repository(root)['modules'] if form_path is not None and not keep_form else {}
+
+    detected = modules or [m for ecosystem_modules in found.values() for m in ecosystem_modules]
+    return partial(_publish_manifest, manifest, notes, output, force, form_path, keep_form, detected, path)
+
+
+def _publish_manifest(manifest, notes, output, force, form_path, keep_form, detected, path):
     # The form is written before the manifest is published: a manifest on
     # disk (which quickstart reuses without a new review stop) always has its
     # form beside it. A form this run created is removed if the manifest
@@ -2537,7 +2608,6 @@ def init_manifest(repository, path=None, output=None, force=False, ecosystem=Non
     if form_path is not None and not keep_form:
         for target in (output, output.with_name(output.name + '.review.md')):
             _check_target(target, force)
-        detected = modules or [m for ecosystem_modules in found.values() for m in ecosystem_modules]
         existed = form_path.exists()
         write_issue_form(form_path, issue_form(manifest['repository'], detected), force=force)
         created_form = not existed
@@ -2560,7 +2630,16 @@ def write_proposal(repository, output, path=None, force=False, keep_existing_for
     clone unless path names a checkout) to output, print its REVIEW BEFORE
     USE notes on standard error, and return the manifest path. With
     keep_existing_form, an issue form already beside output is kept."""
-    summary = init_manifest(repository, path=path, output=output, force=force, keep_existing_form=keep_existing_form)
+    return prepare_proposal(repository, output, path, force, keep_existing_form)()
+
+
+def prepare_proposal(repository, output, path=None, force=False, keep_existing_form=False):
+    """Return a writer bound to the validated proposal, without writing any files."""
+    write = _prepare_manifest(repository, path, output, force, None, None, None, True, keep_existing_form)
+    return lambda: _review_proposal(write())
+
+
+def _review_proposal(summary):
     review = Path(summary['review'])
     print('REVIEW BEFORE USE: ' + summary['manifest'] + ' is a proposal; read ' + str(review), file=sys.stderr)
     print(review.read_text(), file=sys.stderr)

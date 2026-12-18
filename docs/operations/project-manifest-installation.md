@@ -28,11 +28,14 @@ job contributes one check per combination (`build (17)`, or its name with
 `${{ matrix.* }}` expanded), and a workflow whose `pull_request` trigger has a
 `paths` filter, or a `branches` filter without `main`, is not required unless
 no other pull request job exists (then a note asks you to choose or add a
-check that runs on every pull request). When
-the exact check names cannot be derived (a computed matrix, a matrix value
-GitHub renders differently, colliding names, an expression in the name, a
-reusable workflow), the job id stands in and a warning asks for the real
-names. The notes list the commands that job runs and
+check that runs on every pull request). Simple static matrices in block or flow syntax are supported.
+If the selected matrix cannot be expanded exactly (including computed values,
+include/exclude or colliding names), generation stops before writing files.
+Run `./install.sh init-manifest --repository OWNER/REPO --check 'build (17)'`
+with the exact context from a pull request. After review, pass the manifest
+to quickstart with `--project-manifest FILE`. Quickstart's own `--check`
+only checks prerequisites. For unresolved non-matrix jobs, the job id
+stands in and a warning asks for the real names. The notes list the commands that job runs and
 its toolchain version, to compare with `verification.command` and the image,
 and warn when the checkout's branch is not `main`. Maven tests that need
 Docker, which the verifier lacks, are excluded by name, skipped with
