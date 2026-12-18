@@ -1786,13 +1786,23 @@ class OutputTests(unittest.TestCase):
                     + item + item.join(values))
             yield header + body, None
             for field in ('name', 'strategy', 'matrix'):
+                indent = child if field == 'matrix' else '\n    '
+                for spelling in (field, f'"{field}"'):
+                    explicit = f'? {spelling}{indent}:'
+                    yield header + body.replace(field + ':', explicit), 'explicit mapping key'
                 escaped = '"\\u%04x%s"' % (ord(field[0]), field[1:])
                 for spelling in (escaped, field + ' ', "'" + field + "'", '"' + field + '"  '):
                     yield header + body.replace(field + ':', spelling + ':'), field
+            strategy = header + f'name: {name}\n    strategy:'
+            for gap in ('', child + '# comment\n'):
+                yield strategy + gap + child + '{"matrix": {v: [17, 21]}}', 'flow mapping.*strategy'
+                yield strategy + child + 'matrix:' + gap + child + pad + '{v: [17, 21]}', 'flow mapping.*matrix'
             for multiline in (name + child + 'Tests', '>-' + child + name, '|' + child + name,
                               '# comment' + child + name):
                 yield header + body.replace('name: ' + name, 'name: ' + multiline), 'multiline'
             yield header + body + child + pad * 3 + '- extra', 'indentation'
+        yield header + '? "name"\n    : Unit', 'explicit mapping key'
+        yield header + 'name: Unit\n    strategy:\n      ? "matrix"\n      : {v: [17, 21]}', 'explicit mapping key'
         yield header + f'name: {name}\n    strategy: {{fail-fast: false}}', None
         yield header + f'name: {name}\n      Tests', 'multiline'
 

@@ -708,10 +708,15 @@ def _matrix(block):
                 if _flow_has_matrix(value) is not False:
                     return None, 'a strategy written on one line'
         return None, None
+    # _child also returns flow mappings that start after a line break.
+    if strategy[0].lstrip().startswith('{'):
+        return None, 'a flow mapping under strategy'
     matrix = _child(strategy, 'matrix')
     if not matrix:
         inline = [l for l in strategy if re.match(r'\s*matrix:\s*\S', l)]
         return (None, 'a computed matrix') if inline else (None, None)
+    if matrix[0].lstrip().startswith('{'):
+        return None, 'a flow mapping under matrix'
     lines = list(_significant(matrix))
     axis_indent = lines[0][0]
     axes, current = [], None
@@ -783,6 +788,8 @@ def _unsupported_check_syntax(block):
         for index, line in enumerate(lines):
             if len(line) - len(line.lstrip(' ')) != level:
                 continue
+            if re.match(r'\s*\?(?:\s|$)', line):
+                return 'an explicit mapping key in the job or strategy'
             raw, colon, value = line.lstrip().partition(':')
             key = raw.rstrip()
             if len(key) >= 2 and key[0] in ('"', "'") and key[-1] == key[0]:
