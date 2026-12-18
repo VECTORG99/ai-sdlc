@@ -310,9 +310,16 @@ func TestModuleMismatchIgnoresTestsBesideTheCode(t *testing.T) {
 	ui := Declaration{Module: "ui"}
 	for _, changed := range [][]string{
 		{"api/count_test.go"},
-		{"api/CountTest.java"},
+		{"api/src/test/CountTest.java"},
+		{"api/tests/CountIT.java"},
+		{"api/tests/test_utils.py"},
+		{"api/spec/FooSpec.scala"},
+		{"api/tests/FooTest.php"},
 		{"api/CountTests.java"},
-		{"api/CountIT.java"},
+		{"api/conftest.py"},
+		{"api/tests.py"},
+		{"api/foo_tests.py"},
+		{"api/foo.cy.ts"},
 		{"api/test_count.py"},
 		{"api/count_test.py"},
 		{"api/count.spec.ts"},
@@ -326,10 +333,46 @@ func TestModuleMismatchIgnoresTestsBesideTheCode(t *testing.T) {
 	if !ModuleMismatch(ui, tree, []string{"api/count.go", "api/count_test.go"}, nil) {
 		t.Fatal("code beside its test")
 	}
-	// Names that only contain "test" are code.
+	// Ambiguous names outside test directories are code.
+	for _, p := range []string{
+		"api/OrderSpec.scala", "api/LoadTest.php", "api/CountTest.java", "api/CountIT.java",
+		"api/LoadTest.java", "api/ABTest.java", "api/AUDIT.java", "api/LIMIT.java", "api/test_utils.py", "api/mytest_count.py",
+	} {
+		if !ModuleMismatch(ui, tree, []string{p}, nil) {
+			t.Errorf("production path %s ignored", p)
+		}
+	}
 	for _, p := range []string{"api/Latest.java", "api/contest.py", "api/testing.go", "api/attest.ts", "api/count_test.go.orig"} {
 		if testPath(p) {
 			t.Errorf("%s is a test", p)
+		}
+	}
+}
+
+func TestSlashUIKeepsPossibleModule(t *testing.T) {
+	for _, tc := range []struct {
+		allow, path string
+		npm         []string
+	}{
+		{"packages/**", "packages/UI/src/app.ts", nil},
+		{"packages/*/src/**", "packages/UI/src/app.ts", nil},
+		{"packages/U?/src/**", "packages/UI/src/app.ts", nil},
+		{"src/packages/**", "src/packages/UI/src/app.ts", nil},
+		{"src/packages/**", "src/packages/UI/src/app.ts", []string{"src/packages/UI", "src/packages/other/UI"}},
+	} {
+		pub := project.Publication{Allow: []string{tc.allow}, MaxChangedFiles: 4, OutOfScopeModules: []string{"frontend"}}
+		m := project.Manifest{Publication: pub}
+		if tc.npm != nil {
+			m.Tekton = &project.Tekton{NpmDirectories: tc.npm}
+		}
+		s, ok := FromManifest(m)
+		if !ok || !pub.Allows(tc.path) || !slices.Contains(s.outside, "frontend") {
+			t.Fatalf("expected an allowed UI module and excluded frontend for %+v", tc)
+		}
+		for _, body := range []string{"Modules: frontend / UI", "Modules: frontend / `UI`"} {
+			if estimate(s, "Do it", body+"\n\n## Acceptance criteria\n- It works.\n").OutOfBounds {
+				t.Errorf("%q refused despite possible UI module for %+v", body, tc)
+			}
 		}
 	}
 }
@@ -360,6 +403,10 @@ func TestScopeFitOutOfScopeDeclarationEdges(t *testing.T) {
 		"Modules: frontend, and more":                                    true,
 		"Modules: frontend and others":                                   true,
 		"Modules: frontend, etc.":                                        true,
+		"Modules: frontend / `UI`":                                       false,
+		"Modules: frontend / UI":                                         false,
+		"Modules: frontend / UI / unknown":                               false,
+		"Modules: frontend, UI":                                          false,
 		"Modules: frontend y otros":                                      true,
 		"Modules: frontend only, nothing else":                           true,
 		"Modules: frontend, unknown-module, etc.":                        false,
@@ -610,12 +657,14 @@ func TestDeclarationReviewRoundTwo(t *testing.T) {
 		t.Fatalf("test-glob entry refused: %#v", e)
 	}
 
-	// JVM test names: ITCase, IT after a lowercase letter or digit; never
-	// all-caps names or prefix forms outside a test root.
+	// Java IT needs a test root. ITCase and non-Java IT require a
+	// lowercase letter or digit before the suffix.
 	for p, want := range map[string]bool{
+		"api/Count2IT.kt":                      true,
+		"api/LIMIT.kt":                         false,
 		"api/CountITCase.java":                 true,
-		"api/CountIT.java":                     true,
-		"api/Count2IT.java":                    true,
+		"api/CountIT.java":                     false,
+		"api/src/test/Count2IT.java":           true,
 		"api/AUDIT.java":                       false,
 		"api/AUDITCase.java":                   false,
 		"api/TestDataLoader.java":              false,
@@ -627,6 +676,12 @@ func TestDeclarationReviewRoundTwo(t *testing.T) {
 		"api/tests.py":                         true,
 		"api/count_tests.py":                   true,
 		"api/src/test/scala/CountSpec.scala":   true,
+		"api/src/test/scala/CountTest.scala":   true,
+		"api/src/main/scala/LoadTest.scala":    false,
+		"api/src/main/scala/ABTest.scala":      false,
+		"api/ABTest.scala":                     false,
+		"api/CountTest.scala":                  true,
+		"api/Count2Test.scala":                 true,
 		"api/src/main/scala/ProductSpec.scala": false,
 		"api/tests/CountTest.php":              true,
 		"api/src/ABTest.php":                   false,

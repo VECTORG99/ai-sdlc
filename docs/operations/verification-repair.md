@@ -403,6 +403,10 @@ without a model call:
   (`Module: the UI home page`) are no single declaration, and nothing is
   judged. A name is a clean relative path of one to four segments of
   letters, digits, `.`, `_` and `-`.
+  The scope estimator deliberately does not treat `/ X` qualifiers as list
+  terminators. In `Modules: frontend / UI`, `UI` may name a module allowed
+  by a wildcard, so an unresolved `UI` prevents an early refusal based on
+  `frontend` alone.
 - **The module.** The verifier confirms the name against the pinned source
   tree. The declaration must name a *module root*: a directory below the
   repository root that holds its own build file (`pom.xml`,
@@ -438,7 +442,7 @@ without a model call:
   `module-mismatch`) when no changed path is inside the declared module and
   at least one changed file is code in some other directory. Tests (by
   directory, by a conventional test file name, so tests beside the code
-  such as `api/count_test.go`, `CountTest.java`, `test_count.py` or
+  such as `api/count_test.go`, `test_count.py` or
   `count.spec.ts` count too, or matched by the manifest's
   `verification.testGlobs`) and
   documentation accompany a change wherever they live, and root files (a
@@ -446,6 +450,11 @@ without a model call:
   Neither does an ancestor build file of the declared module: a nested
   module's parent or aggregator build file (`services/pom.xml` for
   `services/rest-narration`) accompanies the change like a root file does.
+  Test-name detection is a heuristic, not an authorization boundary.
+  Publication allow globs still apply to every changed path.
+  Java `*Test.java` and `*IT.java`, Scala `*Spec.scala`, PHP `*Test.php`,
+  and Python `test_utils.py` need a test directory (such as `src/test/`,
+  `tests/` or `spec/`) or a matching test glob.
   A candidate that changes the declared module, also beside other modules,
   is never refused. The decision names the class only, never a path or the
   module. It applies only to a repository with a bound manifest and no
