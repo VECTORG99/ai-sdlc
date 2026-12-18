@@ -1,3 +1,8 @@
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from check_distroless import violations
@@ -23,3 +28,45 @@ class DistrolessTest(unittest.TestCase):
     def test_base_argument(self):
         self.assertEqual([1], list(violations('ARG BASE=gcr.io/distroless/static\nFROM ${BASE}')))
         self.assertEqual([1], list(violations('ARG BASE="gcr.io/distroless/static"')))
+
+    def test_escape_directive(self):
+        self.assertEqual([3], list(violations(
+            '# syntax=docker/dockerfile:1\n# EsCaPe = `\nFROM `\ngcr.io/distroless/static')))
+        self.assertEqual([3], list(violations(
+            '# ordinary comment\n# escape=`\nFROM \\\ngcr.io/distroless/static')))
+
+    def test_copy_text_and_following_stage(self):
+        self.assertEqual([5], list(violations(
+            'FROM scratch\nCOPY <<EOF /doc\nFROM gcr.io/distroless/static is unsafe\n'
+            'EOF\nFROM gcr.io/distroless/static AS final')))
+
+    def test_multiple_defaults(self):
+        self.assertEqual([1], list(violations('ARG OTHER="unfinished BASE=gcr.io/distroless/static')))
+        for ref in ('$BASE', '${BASE}'):
+            with self.subTest(ref=ref):
+                self.assertEqual([1], list(violations(
+                    f'ARG OTHER=x BASE=gcr.io/distroless/static:latest\nFROM {ref}')))
+        self.assertEqual([], list(violations(
+            'ARG OTHER="a BASE=gcr.io/distroless/static" BASE=alpine')))
+        self.assertEqual([], list(violations(
+            'ARG BASE=gcr.io/distroless/static:nonroot@sha256:' + 'a' * 64 + ' OTHER=x')))
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'tools' / 'check_distroless.py'
+            script.parent.mkdir()
+            shutil.copyfile(Path(__file__).with_name(script.name), script)
+            nested = root / 'service' / 'Containerfile'
+            nested.parent.mkdir()
+            (root / 'Dockerfile').write_text('FROM scratch\n')
+            for source, status, error in (
+                ('FROM scratch', 0, ''),
+                ('# comment\nARG OTHER=x BASE=gcr.io/distroless/static\nFROM $BASE', 1,
+                 'service/Containerfile:2: distroless requires :nonroot@sha256:<digest>\n'),
+            ):
+                nested.write_text(source)
+                result = subprocess.run([sys.executable, script], cwd=root, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(status, result.returncode, result.stderr)
+                self.assertEqual(error, result.stderr)
