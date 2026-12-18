@@ -825,7 +825,14 @@ def _job(job_id, block):
             reusable = True
     axes, why = _matrix(block)
     unsupported = _unsupported_check_syntax(block)
+    # The scanner flags every inline strategy, even one with only fail-fast.
+    # Keep its contexts and diagnostics, but reserve refusal for matrices.
     has_matrix = bool(axes or why)
+    if why and not _child(block, 'strategy'):
+        has_matrix = any(
+            indent == level and line.lstrip().startswith('strategy:')
+            and _flow_has_matrix(line.lstrip()[len('strategy:'):]) is not False
+            for indent, line in _significant(block))
     runner = _runner(block)
     runner_axis = re.fullmatch(r'\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}', runner)
     runners = {}
@@ -1259,6 +1266,8 @@ def _matrix_choice(job, jobs):
 
 
 def _runner_notes(jobs, contexts, notes):
+    # A job without a matrix keeps its single context even when its inline
+    # strategy is flagged, so its runner is still evidence.
     matches = [(context, job, runner) for job in jobs if not job['unresolved'] or not job['hasMatrix']
                for context, runner in job['runners'].items() if context in contexts]
     if not matches:
