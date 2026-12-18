@@ -105,6 +105,13 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 		{"Change rest-heroes", "Do what was done as in rest-villains.", "rest-heroes"},
 		{"Picture validation", "Do in rest-heroes what was done as in rest-villains", "rest-heroes"},
 		{"fix(security): validate hero picture URLs in the rest-heroes API", "rest-villains already rejects these. Follow the same approach as the rest-villains fix.", "rest-heroes"},
+		// D08 (issue #1343): a change verb or "to" that follows
+		// had/was/were/been belongs to the change already made, so the module
+		// it marks is the one to follow, not the target.
+		{"Picture validation", "We had to fix rest-villains last week; rest-heroes needs the same.", "rest-heroes"},
+		{"rest-heroes needs what was ported to rest-villains.", "", "rest-heroes"},
+		{"Picture validation", "The checks were ported to rest-villains; rest-heroes needs them too.", "rest-heroes"},
+		{"Picture validation", "rest-heroes needs what had been added to rest-villains.", "rest-heroes"},
 	} {
 		p := mustBuild(t, Issue{Title: c.title, Body: c.body}, b, m)
 		if target, direction := roles(p); target != c.target || direction != DirectionDirected || p.Valid() != nil {
@@ -136,6 +143,12 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 		{"Picture validation", "Add it to rest-heroes and to rest-villains, starting in rest-villains.", "rest-villains"},
 		// D06: fillers do not use up the cue window.
 		{"Picture validation", "The check in rest-villains: add it to the existing current rest-heroes too.", "rest-heroes"},
+		// D09 (issue #1343): a change verb counts only right before the
+		// name, not at any distance within the window.
+		{"Picture validation", "Update only rest-villains for now; port the same to rest-heroes.", "rest-heroes"},
+		// D10 (issue #1343): a reference cue discounts the same module's
+		// strong cues in the net score, it does not only break the fallback.
+		{"Picture validation", "Add it to rest-heroes and to rest-villains, like rest-villains does.", "rest-heroes"},
 	} {
 		p := mustBuild(t, Issue{Title: c.title, Body: c.body}, b, m)
 		if target, direction := roles(p); target != c.target || direction != DirectionDirected {

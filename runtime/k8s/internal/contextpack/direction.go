@@ -57,6 +57,9 @@ func (s *selector) resolveModules(names []string) []string {
 // strong candidates. Reference cues mark the module to follow ("like
 // rest-villains", "following the rest-villains fix", "same approach as
 // rest-villains", "similar to", "according to", "as in", "in line with").
+// A strong cue inside a past-tense frame marks the change already made, not
+// the one the issue asks for ("had to fix rest-villains", "what was ported
+// to rest-villains"), so it counts as a reference cue too (issue #1343).
 var (
 	strongTargetCues = map[string]bool{"to": true, "into": true}
 	targetVerbs      = map[string]bool{"change": true, "update": true, "modify": true, "extend": true, "harden": true, "patch": true,
@@ -66,6 +69,10 @@ var (
 		"as": true, "from": true, "matching": true, "match": true, "per": true}
 	// "similar to X", "according to X" are reference cues, not "to X".
 	referenceBeforeTo = map[string]bool{"similar": true, "identical": true, "analogous": true, "equivalent": true, "according": true}
+	// Past-tense auxiliaries: a strong cue that follows had/was/were/been in
+	// the same clause belongs to a change already made ("had to fix X",
+	// "what was ported to X"), so X is the module to follow, not the target.
+	pastFrameWords = map[string]bool{"had": true, "was": true, "were": true, "been": true}
 	// Words skipped between a cue and the module name.
 	fillerWords = map[string]bool{"the": true, "a": true, "an": true, "its": true, "their": true, "our": true, "this": true, "that": true,
 		"existing": true, "current": true}
@@ -114,7 +121,8 @@ func cueVotes(text string, modules []string, weight int, v map[string]*votes) {
 
 // cueBefore is the nearest cue before token i, looking at most maxCueWords
 // words back within the sentence and skipping fillers. A change verb counts
-// only right before the name.
+// only right before the name, and a strong cue in a past-tense frame counts
+// as a reference cue (pastFrameBefore).
 func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 	words := 0
 	for j := i - 1; j >= 0 && words < maxCueWords; j-- {
@@ -133,6 +141,9 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 		case w == "in" && prev == "as", w == "to" && referenceBeforeTo[prev], w == "with" && prev == "line":
 			return cueReference
 		case strongTargetCues[w], words == 0 && targetVerbs[w]:
+			if pastFrameBefore(text, locs, raw, toks, j) {
+				return cueReference
+			}
 			return cueStrongTarget
 		case weakTargetCues[w]:
 			return cueWeakTarget
@@ -142,6 +153,30 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 		words++
 	}
 	return cueNone
+}
+
+// pastFrameBefore reports whether a past-tense auxiliary (had/was/were/been)
+// stands within maxCueWords words before token j in the same clause: the
+// strong cue at j then describes what was done to the module, not what the
+// issue asks done ("We had to fix rest-villains; rest-heroes needs the
+// same", "what was ported to rest-villains"). Like the cue window, it is a
+// deterministic heuristic, not an authorization boundary.
+func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool {
+	words := 0
+	for k := j - 1; k >= 0 && words < maxCueWords; k-- {
+		if strings.ContainsAny(text[locs[k][1]:locs[k+1][0]], ".;:!?,\n") || strings.HasSuffix(raw[k], ".") {
+			return false
+		}
+		w := toks[k]
+		if fillerWords[w] {
+			continue
+		}
+		if pastFrameWords[w] {
+			return true
+		}
+		words++
+	}
+	return false
 }
 
 // orient puts the target module first and reports whether the issue gave a

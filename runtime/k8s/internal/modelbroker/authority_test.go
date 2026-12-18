@@ -171,7 +171,9 @@ func TestBrokerNamesTheAuthorityRefusalStep(t *testing.T) {
 }
 
 func TestAuthorizationRefusalStagesAreBounded(t *testing.T) {
-	for _, good := range []string{"authorization-reservation-busy", "authorization-dispatch-claim-expired", "authorization-publication-snapshot", "authorization-publication-snapshot-stale", "authorization-publication-scope-expired"} {
+	// The execution lifecycle's named refusal steps keep their broker stage
+	// names, including context-pack preparation refusals (issue #1343).
+	for _, good := range []string{"authorization-reservation-busy", "authorization-dispatch-claim-expired", "authorization-dispatch-context-pack", "authorization-publication-snapshot", "authorization-publication-snapshot-stale", "authorization-publication-scope-expired"} {
 		if SafeFailureStage(good) != good {
 			t.Fatal(good)
 		}
