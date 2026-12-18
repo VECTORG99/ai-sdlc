@@ -113,19 +113,9 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 		{"Picture validation", "The checks were ported to rest-villains; rest-heroes needs them too.", "rest-heroes"},
 		{"Picture validation", "rest-heroes needs what had been added to rest-villains.", "rest-heroes"},
 		{"Picture validation", "The fix has been applied to rest-villains. rest-heroes needs it.", "rest-heroes"},
+		{"Change rest-heroes", "The fix has not only been applied to rest-villains but also tested there.", "rest-heroes"},
+		{"Picture validation", "The fix has already been applied to rest-villains. rest-heroes needs it.", "rest-heroes"},
 		{"Picture validation", "If it was, port to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation", "The fix was not ported to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation", "rest-villains has it but it had not been applied to rest-heroes.", "rest-heroes"},
-		{"Picture validation for rest-villains", "The fix was never backported to rest-heroes.", "rest-heroes"},
-		{"Picture validation", "It hadn't been applied to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation", "The fix hasn't yet been applied to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation", "The fix has not yet been applied to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation", "The fix has not been fully applied to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation", "The fix has not already been applied to rest-heroes. rest-villains has it.", "rest-heroes"},
-		{"Picture validation for rest-heroes", "The fix was not limited to rest-villains. rest-heroes still needs it.", "rest-heroes"},
-		{"Picture validation for rest-heroes", "The fix was not only to rest-villains. rest-heroes still needs it.", "rest-heroes"},
-		{"Picture validation for rest-heroes", "The fix was not just to rest-villains. rest-heroes still needs it.", "rest-heroes"},
-		{"Picture validation", "The fix has not yet been fully applied to rest-villains. rest-heroes needs it.", "rest-heroes"},
 		{"Picture validation", "Ready or not, having been applied to rest-villains, the fix is needed in rest-heroes.", "rest-heroes"},
 	} {
 		p := mustBuild(t, Issue{Title: c.title, Body: c.body}, b, m)
@@ -168,6 +158,29 @@ func TestDirectionalCuesChooseTheTarget(t *testing.T) {
 		p := mustBuild(t, Issue{Title: c.title, Body: c.body}, b, m)
 		if target, direction := roles(p); target != c.target || direction != DirectionDirected {
 			t.Fatalf("%q %q: target %q (%s), want %q", c.title, c.body, target, direction, c.target)
+		}
+	}
+	// Negated past frames supply neither a target nor a reference.
+	for _, c := range []struct{ title, body string }{
+		{"Picture validation for rest-heroes", "The fix has not only been applied to rest-villains but also tested there. rest-heroes still needs it."},
+		{"Picture validation", "The fix has still not been applied to rest-heroes. rest-villains has it."},
+		{"Picture validation", "The fix wasn’t applied to rest-heroes. rest-villains has it."},
+		{"Picture validation", "The fix was not ported to rest-heroes. rest-villains has it."},
+		{"Picture validation", "rest-villains has it but it had not been applied to rest-heroes."},
+		{"Picture validation for rest-villains", "The fix was never backported to rest-heroes."},
+		{"Picture validation", "It hadn't been applied to rest-heroes. rest-villains has it."},
+		{"Picture validation", "The fix hasn't yet been applied to rest-heroes. rest-villains has it."},
+		{"Picture validation", "The fix has not yet been applied to rest-heroes. rest-villains has it."},
+		{"Picture validation", "The fix has not been fully applied to rest-heroes. rest-villains has it."},
+		{"Picture validation", "The fix has not already been applied to rest-heroes. rest-villains has it."},
+		{"Picture validation for rest-heroes", "The fix was not limited to rest-villains. rest-heroes still needs it."},
+		{"Picture validation for rest-heroes", "The fix was not only to rest-villains. rest-heroes still needs it."},
+		{"Picture validation for rest-heroes", "The fix was not just to rest-villains. rest-heroes still needs it."},
+		{"Picture validation", "The fix has not yet been fully applied to rest-villains. rest-heroes needs it."},
+	} {
+		p := mustBuild(t, Issue{Title: c.title, Body: c.body}, b, m)
+		if _, direction := roles(p); direction != DirectionUndirected || p.Valid() != nil {
+			t.Errorf("%q: direction %q, validation %v", c.body, direction, p.Valid())
 		}
 	}
 	for _, title := range []string{"Align picture validation between rest-heroes and rest-villains", "rest-heroes and rest-villains disagree on pictures",

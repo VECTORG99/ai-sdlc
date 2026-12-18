@@ -57,7 +57,7 @@ func (s *selector) resolveModules(names []string) []string {
 // strong candidates. Reference cues mark the module to follow ("like
 // rest-villains", "following the rest-villains fix", "same approach as
 // rest-villains", "similar to", "according to", "as in", "in line with").
-// A strong cue inside a past-tense frame marks the change already made, not
+// A strong cue inside a positive past-tense frame marks the change already made, not
 // the one the issue asks for ("had to fix rest-villains", "what was ported
 // to rest-villains"), so it counts as a reference cue too (issue #1343).
 var (
@@ -69,7 +69,7 @@ var (
 		"as": true, "from": true, "matching": true, "match": true, "per": true}
 	// "similar to X", "according to X" are reference cues, not "to X".
 	referenceBeforeTo = map[string]bool{"similar": true, "identical": true, "analogous": true, "equivalent": true, "according": true}
-	// Past-tense auxiliaries: a strong cue that follows had/was/were/been in
+	// Past-tense auxiliaries: a strong cue following unnegated had/was/were/been in
 	// the same clause belongs to a change already made ("had to fix X",
 	// "what was ported to X"), so X is the module to follow, not the target.
 	pastFrameWords = map[string]bool{"had": true, "was": true, "were": true, "been": true}
@@ -122,7 +122,7 @@ func cueVotes(text string, modules []string, weight int, v map[string]*votes) {
 // cueBefore is the nearest cue before token i, looking at most maxCueWords
 // words back within the sentence and skipping fillers. A change verb counts
 // only right before the name, and a strong cue in a past-tense frame counts
-// as a reference cue (pastFrameBefore).
+// as a reference unless negated.
 func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 	words := 0
 	for j := i - 1; j >= 0 && words < maxCueWords; j-- {
@@ -141,10 +141,7 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 		case w == "in" && prev == "as", w == "to" && referenceBeforeTo[prev], w == "with" && prev == "line":
 			return cueReference
 		case strongTargetCues[w], words == 0 && targetVerbs[w]:
-			if pastFrameBefore(text, locs, raw, toks, j) {
-				return cueReference
-			}
-			return cueStrongTarget
+			return strongCueInContext(text, locs, raw, toks, j)
 		case weakTargetCues[w]:
 			return cueWeakTarget
 		case referenceCues[w]:
@@ -155,17 +152,14 @@ func cueBefore(text string, locs [][]int, raw, toks []string, i int) int {
 	return cueNone
 }
 
-// pastFrameBefore reports whether a past-tense auxiliary (had/was/were/been)
-// stands within maxCueWords words before token j in the same clause: the
-// strong cue at j then describes what was done to the module, not what the
-// issue asks done ("We had to fix rest-villains; rest-heroes needs the
-// same", "what was ported to rest-villains"). Like the cue window, it is a
-// deterministic heuristic, not an authorization boundary.
-func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool {
+// A positive past frame describes a previous recipient. Negation can
+// modify either the action or its scope, so leave that cue out of the vote.
+// Allow two extra words for modifiers such as "not yet been fully applied".
+func strongCueInContext(text string, locs [][]int, raw, toks []string, j int) int {
 	words := 0
-	past := false
-	limit := maxCueWords
-	for k := j - 1; k >= 0 && words < limit; k-- {
+	past, negated := false, false
+	nearPast := false
+	for k := j - 1; k >= 0 && words < maxCueWords+2; k-- {
 		if strings.ContainsAny(text[locs[k][1]:locs[k+1][0]], ".;:!?,\n") || strings.HasSuffix(raw[k], ".") {
 			break
 		}
@@ -173,31 +167,30 @@ func pastFrameBefore(text string, locs [][]int, raw, toks []string, j int) bool 
 		if fillerWords[w] {
 			continue
 		}
-		// Keep looking past "been" for "had not been". The tokenizer
-		// splits contractions such as "hadn't" at the apostrophe.
-		if w == "not" || w == "never" || (w == "t" && k > 0 && strings.HasSuffix(toks[k-1], "n") &&
-			(text[locs[k-1][1]:locs[k][0]] == "'" || text[locs[k-1][1]:locs[k][0]] == "’")) {
-			// Negating a restriction still includes the named recipient.
-			if toks[j] == "to" && k == j-2 {
-				switch toks[j-1] {
-				case "limited", "only", "just":
-					return true
-				}
+		// The tokenizer splits "wasn't" into "wasn" and "t".
+		if w == "t" && k > 0 && strings.HasSuffix(toks[k-1], "n") {
+			gap := text[locs[k-1][1]:locs[k][0]]
+			if gap == "'" || gap == "’" {
+				negated = true
+				k--
+				w = strings.TrimSuffix(toks[k], "n")
 			}
-			return false
 		}
+		negated = negated || w == "not" || w == "never"
 		if pastFrameWords[w] {
 			past = true
-			if w != "been" {
-				return true
-			}
-			// Allow one adverb in "not yet been applied" without
-			// widening the search for a past auxiliary.
-			limit = maxCueWords + 1
+			// Keep the original reference window for positive frames.
+			nearPast = nearPast || words < maxCueWords
+		}
+		if past && negated {
+			return cueNone
 		}
 		words++
 	}
-	return past
+	if nearPast {
+		return cueReference
+	}
+	return cueStrongTarget
 }
 
 // orient puts the target module first and reports whether the issue gave a
