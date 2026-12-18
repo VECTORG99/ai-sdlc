@@ -812,6 +812,10 @@ def _unsupported_check_syntax(block):
                 continue
             if re.match(r'\s*\?(?:\s|$)', line):
                 return 'an explicit mapping key in the job or strategy'
+            if line.lstrip().startswith(('&', '*', '!')):
+                # A node property on any key at this level can rename or
+                # decorate name, strategy or matrix; never guess past it.
+                return 'a YAML anchor, alias or tag on a job or strategy key'
             raw, colon, value = line.lstrip().partition(':')
             key = raw.rstrip()
             if len(key) >= 2 and key[0] in ('"', "'") and key[-1] == key[0]:

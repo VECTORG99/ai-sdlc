@@ -1818,6 +1818,12 @@ class OutputTests(unittest.TestCase):
         yield (anchors + header + 'name: Unit\n    strategy:\n      matrix:\n        v:\n          - *first',
                'anchor, alias or tag')
         yield header + "name: '*label'\n    steps: [{run: echo ok}]", None
+        yield header + '&field name: Unit\n    steps: [{run: echo ok}]', 'anchor, alias or tag'
+        yield header + '!!str name: Unit\n    steps: [{run: echo ok}]', 'anchor, alias or tag'
+        yield (header + 'name: Unit\n    &s strategy:\n      matrix:\n        v: [17, 21]',
+               'anchor, alias or tag')
+        yield (header + 'name: Unit\n    strategy:\n      &m matrix:\n        v: [17, 21]',
+               'anchor, alias or tag')
         yield header + f'name: {name}\n      Tests', 'multiline'
 
     @unittest.skipUnless(yaml, 'PyYAML needed for the differential oracle')
