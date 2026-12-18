@@ -219,6 +219,14 @@ def _cgroup(run, provider, node, name):
 HEADROOM = 1.1
 CGROUP_ROOT = Path('/sys/fs/cgroup')
 PID_FORMAT = '{{.State.Pid}}'
+# The cgroup scope a container runtime wraps each node container in: the
+# levels at and below it are the node's own; the ones above it are host
+# slices (a user.slice's TasksMax) the runtime update cannot raise.
+RUNTIME_SCOPE = {'podman': 'libpod-', 'docker': 'docker-'}
+# A DOCKER_HOST or CONTAINER_HOST endpoint on a local socket or descriptor
+# (install.LOCAL_RUNTIME_ENDPOINT); any other endpoint runs the containers
+# on a remote or VM host whose /proc is not this filesystem's.
+LOCAL_RUNTIME_ENDPOINT = ('unix://', 'fd://')
 
 
 def _pids_value(text):
@@ -231,49 +239,83 @@ def _pids_value(text):
 
 
 def live_pids(run, provider, node, cgroup_root=CGROUP_ROOT, proc=Path('/proc')):
-    """The node's effective live pid limit: the smallest pids.max across its
-    cgroup levels, or None when unlimited.
+    """The node's effective live pid limit: the smallest pids.max across the
+    cgroup levels it owns, or None when unlimited.
 
     The value read inside the node is only the inner level: podman nests the
     node in ``libpod-<id>.scope/container`` (docker in
-    ``docker-<id>.scope``), and an ancestor bounds it as much as its own
-    level, so the container's host cgroup is resolved from its init pid and
-    every level through the runtime scope is read (a level without the pids
-    controller bounds nothing). Docker's kind node runs systemd as PID 1,
-    which moves itself into a child ``init.scope`` below the runtime scope;
-    that child only bounds systemd's own group, not the whole container, so
-    it is not part of the node's limit. When the host path cannot be
-    resolved (a remote runtime) only the inner level counts. The stored
+    ``docker-<id>.scope``), so the container's host cgroup is resolved from
+    its init pid and the levels at and below the runtime scope are read
+    (a level without the pids controller bounds nothing). Docker's kind node
+    runs systemd as PID 1, which moves itself into a child ``init.scope``
+    below the runtime scope; that child only bounds systemd's own group, not
+    the whole container, so it is dropped. With no runtime scope marker (a
+    cgroupfs driver) only the leaf of the resolved path counts as the node's
+    own. The levels above the runtime scope are returned separately in
+    ``ancestors``: they still bound the node, but they are host slices the
+    node does not own — a ``user.slice/user-<uid>.slice`` TasksMax defaults
+    to about a third of the host threads-max — so the target is compared to
+    ``effective`` alone and apply refuses an ancestor below it instead of
+    reporting a limit the runtime set correctly. When the host path cannot
+    be resolved — or the runtime endpoint is remote (DOCKER_HOST or
+    CONTAINER_HOST that is no local socket: Docker Desktop, a VM), where
+    /proc is another host's — only the inner level counts. The stored
     inspect value is never consulted: podman 4.9 applies ``podman update
     --pids-limit`` to the live cgroup but keeps reporting the creation value
     (#1370), so the cgroups are the authority and inspect stays metadata."""
     levels = {'container': _cgroup(run, provider, node, 'pids.max')}
     pid = _command(run, [provider, 'inspect', '--format', PID_FORMAT, node]).stdout.strip()
+    endpoint = os.environ.get('DOCKER_HOST' if provider == 'docker' else 'CONTAINER_HOST', '')
+    remote = bool(endpoint) and not endpoint.startswith(LOCAL_RUNTIME_ENDPOINT)
     relative = ''
-    if pid.isdigit():
+    if pid.isdigit() and not remote:
         try:
             relative = next((line.split('::', 1)[1].strip('/') for line in
                              (proc / pid / 'cgroup').read_text().splitlines() if line.startswith('0::')), '')
         except OSError:
             relative = ''
     parts = [part for part in relative.split('/') if part]
-    if provider == 'docker':
-        # A kind node's systemd sits in docker-<id>.scope/init.scope; the
-        # container's own boundary is the runtime scope above it.
-        runtime = next((index for index, part in enumerate(parts)
-                        if part.startswith('docker-') and part.endswith('.scope')), None)
-        if runtime is not None:
-            parts = parts[:runtime + 1]
+    runtime = next((index for index, part in enumerate(parts)
+                    if part.startswith(RUNTIME_SCOPE.get(provider, '')) and part.endswith('.scope')), None)
+    if runtime is not None:
+        ancestors, owned = parts[:runtime], parts[runtime:]
+        if provider == 'docker':
+            # The container's own boundary is the runtime scope, not the
+            # init.scope below it.
+            owned = owned[:1]
+    else:
+        ancestors, owned = parts[:-1], parts[-1:]
+    ancestor_levels = {}
     if parts:
-        for depth in range(len(parts) + 1):
-            name = '/'.join(parts[:depth]) or '/'
+        # No resolved path (a remote endpoint or an init pid this /proc does
+        # not hold) reads no local cgroup files at all: only the inner level
+        # reported inside the node counts.
+        for depth in range(len(ancestors) + 1):
+            name = '/'.join(ancestors[:depth]) or '/'
             try:
-                levels[name] = (cgroup_root.joinpath(*parts[:depth]) / 'pids.max').read_text().strip()
+                ancestor_levels[name] = (cgroup_root.joinpath(*ancestors[:depth]) / 'pids.max').read_text().strip()
+            except FileNotFoundError:
+                pass
+        for depth in range(1, len(owned) + 1):
+            path = ancestors + owned[:depth]
+            try:
+                levels['/'.join(path)] = (cgroup_root.joinpath(*path) / 'pids.max').read_text().strip()
             except FileNotFoundError:
                 pass
     bounded = [_pids_value(value) for value in levels.values()]
     effective = min(v for v in bounded if v is not None) if any(v is not None for v in bounded) else None
-    return {'effective': effective, 'levels': levels}
+    return {'effective': effective, 'levels': levels, 'ancestors': ancestor_levels}
+
+
+def ancestor_bound(live, target):
+    """The ancestor cgroup that bounds the node below the target pid limit,
+    as a (path, pids.max) pair, or None. An ancestor is a host slice the
+    runtime update cannot raise (a user.slice's TasksMax), so when one is
+    below the target no update can make the live cgroups read it."""
+    blocking = [(name, bound) for name, bound in
+                ((name, _pids_value(value)) for name, value in live['ancestors'].items())
+                if bound is not None and bound < target]
+    return min(blocking, key=lambda item: item[1]) if blocking else None
 
 
 def target_limit(current, want):
@@ -337,13 +379,26 @@ def apply(run, provider, cluster, node, want, cgroup_root=CGROUP_ROOT, proc=Path
     in inspect (#1370), so a stale stored value neither forces a refusal nor
     fails verification, and a wrong effective limit does fail it. The pid
     limit is always written, because podman nests the node's cgroup
-    (libpod-<id>.scope/container) and an update rewrites both levels.
+    (libpod-<id>.scope/container) and an update rewrites both levels. A host
+    slice above the runtime scope (a user.slice TasksMax on rootless
+    podman) still bounds the node but cannot be raised by the update, so an
+    ancestor below the target is refused with the slice and its systemd
+    TasksMax remedy instead of failing verification forever.
     """
     current = inspect(run, provider, node)
     if current['cluster'] != cluster:
         raise ValueError('Kind node container ownership mismatch: ' + node)
     before = live_pids(run, provider, node, cgroup_root, proc)
     target = target_limit(before['effective'], want)
+    bound = ancestor_bound(before, target)
+    if bound is not None:
+        name, limit = bound
+        unit = name.rsplit('/', 1)[-1]
+        remedy = ('raise its systemd TasksMax (for example `systemctl set-property %s TasksMax=%d`)'
+                  % (unit, target) if unit.endswith(('.slice', '.service', '.scope'))
+                  else 'raise that cgroup\'s pids.max')
+        raise ValueError('The ancestor cgroup %s bounds node %s at %d pids, below the %d wanted; %s or lower '
+                         '--node-pids-limit' % (name, node, limit, target, remedy))
     args = []
     changed = before['effective'] != target
     if before['effective'] is None or before['effective'] > target:
@@ -368,8 +423,10 @@ def apply(run, provider, cluster, node, want, cgroup_root=CGROUP_ROOT, proc=Path
     after = live_pids(run, provider, node, cgroup_root, proc)
     problems = []
     if after['effective'] != target:
-        problems.append('pids limit %d wanted; the live cgroups read %s while inspect metadata reports %s'
-                        % (target, ', '.join('%s=%s' % level for level in after['levels'].items()),
+        ancestors = (', ancestors %s' % ', '.join('%s=%s' % level for level in after['ancestors'].items())
+                     if after['ancestors'] else '')
+        problems.append('pids limit %d wanted; the live cgroups read %s%s while inspect metadata reports %s'
+                        % (target, ', '.join('%s=%s' % level for level in after['levels'].items()), ancestors,
                            observed['pidsLimit']))
     if want.get('memory') and observed['memory'] != want['memory']:
         problems.append('memory %d wanted; inspect metadata reports %s' % (want['memory'], observed['memory']))
@@ -390,7 +447,10 @@ def create_env(env, provider, directory, want):
     keeps reporting the creation value in inspect (#1370), and an existing
     node keeps its creation value, so a new cluster is created with the
     limit rather than only updated to it later. The file sets only
-    pids_limit; the rest of the containers.conf chain still applies."""
+    pids_limit; the rest of the containers.conf chain still applies. The
+    variable replaces a CONTAINERS_CONF_OVERRIDE the caller already set, and
+    podman older than about 4.4 ignores it — there the node keeps podman's
+    creation default and the reconciliation update applies the limit."""
     if provider != 'podman' or not want:
         return env
     path = Path(directory) / 'kind-containers.conf'

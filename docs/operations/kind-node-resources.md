@@ -211,16 +211,33 @@ Podman 4.9 (the Ubuntu 24.04 package) is the exception: `podman update
 --pids-limit` rewrites the live cgroup but `podman inspect` keeps reporting
 the creation value (#1370). The stored field is therefore treated as
 metadata only — reconciliation decides on the *effective live* limit, the
-smallest `pids.max` across the node's nested cgroups (podman nests the node
-in `libpod-<id>.scope/container`), resolved on the host from the
-container's init pid through `/proc/<pid>/cgroup`. A stale inspect value
-neither forces a refusal nor fails verification; a wrong effective limit
-does fail it, and the error names both the cgroup levels and the inspect
-value. To keep the stored value right from the start, a new cluster is
+smallest `pids.max` across the cgroup levels the node owns (podman nests
+the node in `libpod-<id>.scope/container`; the runtime scope and below),
+resolved on the host from the container's init pid through
+`/proc/<pid>/cgroup`. A stale inspect value neither forces a refusal nor
+fails verification; a wrong effective limit does fail it, and the error
+names both the cgroup levels and the inspect value. On a remote runtime
+endpoint (a `DOCKER_HOST` or `CONTAINER_HOST` that is no local socket, such
+as Docker Desktop or a VM) the init pid is not resolved: the `/proc` on
+this filesystem belongs to another host.
+
+Levels *above* the runtime scope are host slices the node does not own —
+under rootless podman or docker, `user.slice/user-<uid>.slice`, whose
+systemd `TasksMax` defaults to about a third of the host `threads-max`.
+They still bound the node, but `podman update` cannot raise them. An
+ancestor slice below the requested limit is therefore refused before any
+update, and the error names the slice and the remedy: raise its
+`TasksMax` (for example `systemctl set-property user-1000.slice
+TasksMax=16384`) or lower `--node-pids-limit`.
+
+To keep the stored value right from the start, a new cluster is
 created with a scoped containers.conf (`pids_limit`) selected through
 `CONTAINERS_CONF_OVERRIDE` for the `kind create cluster` call — the
-confirmed workaround for that runtime. An already-created node keeps
-whatever inspect recorded.
+confirmed workaround for that runtime. The variable replaces a
+`CONTAINERS_CONF_OVERRIDE` the environment already set, and podman older
+than about 4.4 ignores it: there the nodes keep podman's creation default
+and the reconciliation update applies the limit. An already-created node
+keeps whatever inspect recorded.
 
 ## Dependent bounds
 

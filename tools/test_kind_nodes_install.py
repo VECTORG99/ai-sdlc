@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -313,6 +314,69 @@ class ApplyTests(unittest.TestCase):
             (scope / 'pids.max').write_text('2048\n')
             live = kind_nodes.live_pids(node.run, 'docker', 'c-control-plane', Path(root), Path(proc))
             self.assertEqual(live['effective'], 2048)
+
+    def test_a_user_slice_below_the_target_is_an_ancestor_not_the_limit(self):
+        # Rootless podman on a small host: the node sits under
+        # user.slice/user-<uid>.slice, whose systemd TasksMax (~a third of
+        # threads-max) bounds it but is not the node's own limit. The target
+        # is compared to the runtime scope and below only; an ancestor below
+        # it is refused naming the slice and the TasksMax remedy.
+        with tempfile.TemporaryDirectory() as proc, tempfile.TemporaryDirectory() as root:
+            Path(proc, '4242').mkdir()
+            Path(proc, '4242', 'cgroup').write_text(
+                '0::/user.slice/user-1000.slice/user@1000.service/libpod-abc.scope/container\n')
+            user = Path(root, 'user.slice', 'user-1000.slice')
+            scope = user / 'user@1000.service' / 'libpod-abc.scope'
+            inner = scope / 'container'
+            inner.mkdir(parents=True)
+            Path(root, 'pids.max').write_text('max\n')
+            Path(root, 'user.slice', 'pids.max').write_text('max\n')
+            (user / 'pids.max').write_text('10816\n')
+            (user / 'user@1000.service' / 'pids.max').write_text('max\n')
+            (scope / 'pids.max').write_text('16384\n')
+            (inner / 'pids.max').write_text('16384\n')
+            node = FakeNode(pids=16384, live='16384', pid='4242')
+            live = kind_nodes.live_pids(node.run, 'podman', 'c-control-plane', Path(root), Path(proc))
+            self.assertEqual(live['effective'], 16384, 'only the runtime scope and below count')
+            self.assertEqual(live['ancestors']['user.slice/user-1000.slice'], '10816')
+
+            # A target above the ancestor is refused before any update; the
+            # error names the slice, its bound and the TasksMax remedy.
+            stuck = FakeNode(pids=8192, live='8192', pid='4242')
+            with self.assertRaisesRegex(ValueError, 'user-1000.slice.*TasksMax') as failure:
+                kind_nodes.apply(stuck.run, 'podman', 'c', 'c-control-plane',
+                                 dict(self.WANT, pidsLimit=16384), Path(root), Path(proc))
+            self.assertIn('10816', str(failure.exception))
+            self.assertIn('--node-pids-limit', str(failure.exception))
+            self.assertEqual(stuck.updates(), [])
+
+            # A target the ancestor can hold applies and verifies normally.
+            (scope / 'pids.max').write_text('8192\n')
+            (inner / 'pids.max').write_text('8192\n')
+            node = FakeNode(pids=2048, live='2048', pid='4242')
+            node.cgroup_files = [scope / 'pids.max', inner / 'pids.max']
+            report = kind_nodes.apply(node.run, 'podman', 'c', 'c-control-plane', self.WANT, Path(root), Path(proc))
+            self.assertEqual(report['pidsLimit'], 8192)
+
+    def test_a_remote_runtime_endpoint_skips_the_local_proc_lookup(self):
+        # Docker Desktop or a VM-backed runtime: .State.Pid lives on the
+        # daemon's host, so resolving it in the local /proc could read an
+        # unrelated process's cgroup. A remote DOCKER_HOST skips the lookup.
+        with tempfile.TemporaryDirectory() as proc, tempfile.TemporaryDirectory() as root:
+            Path(proc, '4242').mkdir()
+            Path(proc, '4242', 'cgroup').write_text('0::/system.slice/docker-abc.scope/init.scope\n')
+            scope = Path(root, 'system.slice', 'docker-abc.scope')
+            scope.mkdir(parents=True)
+            Path(root, 'pids.max').write_text('4096\n')
+            (scope / 'pids.max').write_text('512\n')
+            node = FakeNode(pids=8192, live='8192', pid='4242')
+            with patch.dict(os.environ, DOCKER_HOST='tcp://192.0.2.10:2375'):
+                live = kind_nodes.live_pids(node.run, 'docker', 'c-control-plane', Path(root), Path(proc))
+            self.assertEqual(live['effective'], 8192, 'the remote pid is not resolved in the local /proc')
+            self.assertEqual(live['levels'], {'container': '8192'})
+            self.assertEqual(live['ancestors'], {}, 'no resolved path reads no local cgroup files')
+            local = kind_nodes.live_pids(node.run, 'docker', 'c-control-plane', Path(root), Path(proc))
+            self.assertEqual(local['effective'], 512, 'a local runtime still resolves the scope')
 
     def test_create_env_selects_a_scoped_containers_conf_for_podman(self):
         # The supported configuration path of the workaround: the node
