@@ -141,6 +141,96 @@ runtime_type = "io.containerd.runc.v2"
             with self.assertRaisesRegex(ValueError, 'archive integrity'):
                 runtime.extract_verified(path, root / 'corrupt', lock)
 
+
+    def written_lock(self, root, lock):
+        tools = root / 'tools'
+        tools.mkdir(parents=True, exist_ok=True)
+        (tools / 'offline-runtime.lock.json').write_text(json.dumps(lock))
+
+    def real_lock(self):
+        return json.loads((runtime.ROOT / 'tools/offline-runtime.lock.json').read_text())
+
+    def test_lock_resolves_each_architecture_to_a_flat_pin(self):
+        amd64 = runtime.load_lock('amd64')
+        self.assertEqual(amd64['arch'], 'amd64')
+        self.assertEqual(amd64['sha256'], '0846228061b05eb936a96ed2ea205cbd8ddf6936c946f8a390b699cff3b5c138')
+        self.assertEqual(amd64['size'], 84532987)
+        self.assertTrue(amd64['url'].endswith('/gvisor-x86_64.tar.bz2'))
+        arm64 = runtime.load_lock('arm64')
+        self.assertEqual(arm64['arch'], 'arm64')
+        self.assertEqual(arm64['sha256'], '795f87ab171b7a228d8b0e7e2d422c41c29dc7e37792f21099589dc3527ab1f0')
+        self.assertEqual(arm64['size'], 77535320)
+        self.assertTrue(arm64['url'].endswith('/gvisor-aarch64.tar.bz2'))
+        for pin in (amd64, arm64):
+            self.assertEqual(pin['version'], 'release-20261109.0')
+            self.assertEqual(len(pin['files']), 9)
+        self.assertEqual(sorted(amd64['files']), sorted(arm64['files']),
+                         'both architectures pin the same binary inventory')
+        self.assertNotEqual([f['sha256'] for f in amd64['files'].values()],
+                            [f['sha256'] for f in arm64['files'].values()],
+                            'per-architecture binaries must differ')
+
+    def test_lock_resolution_follows_the_host_architecture(self):
+        for machine, arch in (('x86_64', 'amd64'), ('amd64', 'amd64'), ('aarch64', 'arm64'), ('arm64', 'arm64')):
+            with patch.object(runtime.platform, 'machine', return_value=machine):
+                self.assertEqual(runtime.load_lock()['arch'], arch)
+        with patch.object(runtime.platform, 'machine', return_value='riscv64'):
+            with self.assertRaisesRegex(ValueError, 'architecture'):
+                runtime.load_lock()
+
+    def test_load_lock_rejects_tampered_or_incomplete_locks(self):
+        real = self.real_lock()
+        armless = json.loads(json.dumps(real))
+        del armless['arches']['arm64']
+        wrong_url = json.loads(json.dumps(real))
+        wrong_url['arches']['arm64']['url'] = wrong_url['arches']['arm64']['url'].replace('aarch64', 'x86_64')
+        bad_file = json.loads(json.dumps(real))
+        bad_file['arches']['amd64']['files']['../escape'] = {'sha256': 'a' * 64, 'size': 4}
+        bad_sum = json.loads(json.dumps(real))
+        bad_sum['arches']['arm64']['sha256'] = 'short'
+        extra = json.loads(json.dumps(real))
+        extra['arches']['riscv64'] = extra['arches']['amd64']
+        cases = [dict(real, version='other'), armless, wrong_url, bad_file, bad_sum, extra]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for lock in cases:
+                self.written_lock(root, lock)
+                with self.subTest(case=json.dumps(lock)[:80]), patch.object(runtime, 'ROOT', root):
+                    with self.assertRaises(ValueError):
+                        runtime.load_lock('amd64')
+            self.written_lock(root, real)
+            with patch.object(runtime, 'ROOT', root):
+                self.assertEqual(runtime.load_lock('amd64')['arch'], 'amd64')
+
+    def test_archive_cache_keeps_architectures_apart(self):
+        raw = b'pinned-archive-bytes'
+        lock = {'version': 'release-test', 'arch': 'arm64', 'size': len(raw),
+                'sha256': runtime.sha256(raw), 'url': 'https://invalid/pinned',
+                'files': {}, 'sourceRevision': 'r'}
+
+        class response:
+            def __init__(self, data):
+                self.data = data
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self, _limit=-1):
+                return self.data
+
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            downloads = []
+            with patch.object(runtime.urllib.request, 'urlopen', side_effect=lambda url, **k: downloads.append(url) or response(raw)):
+                first = runtime.archive(cache, lock)
+                self.assertEqual(first.name, 'release-test-arm64.tar.bz2')
+                self.assertEqual(first.read_bytes(), raw)
+                again = runtime.archive(cache, lock)
+            self.assertEqual(again, first, 'a verified cached archive is reused')
+            self.assertEqual(len(downloads), 1, 'the second read must not download again')
+            self.assertFalse((cache / 'release-test.tar.bz2').exists(),
+                             'the architecture-less cache name is never written')
+
     def test_runtime_configuration_does_not_allow_network_overrides(self):
         import tomllib
         value = tomllib.loads((runtime.MANIFESTS / 'runsc.toml').read_text())

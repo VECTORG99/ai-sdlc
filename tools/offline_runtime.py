@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import platform
 import secrets
 import subprocess
 import tarfile
@@ -29,18 +30,45 @@ def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def load_lock():
+HOST_ARCHES = {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}
+ARCHIVE_NAMES = {'amd64': 'gvisor-x86_64.tar.bz2', 'arm64': 'gvisor-aarch64.tar.bz2'}
+
+
+def host_arch():
+    """The gVisor release architecture of this host, or a refusal."""
+    machine = platform.machine()
+    if machine not in HOST_ARCHES:
+        raise ValueError('Unsupported offline runtime host architecture: ' + machine)
+    return HOST_ARCHES[machine]
+
+
+def load_lock(arch=None):
+    """The pinned offline runtime archive for one architecture, as a flat
+    per-architecture lock: version, sourceRevision, arch, url, sha256, size
+    and per-file hashes. The on-disk lock carries every supported
+    architecture; consumers only ever see the resolved one."""
     lock = json.loads((ROOT / 'tools/offline-runtime.lock.json').read_text())
-    if (lock['version'] != 'release-20261109.0'
-            or lock['url'] != 'https://github.com/google/gvisor/releases/download/release-20261109.0/gvisor-x86_64.tar.bz2'
-            or not 0 < lock['size'] < 128 * 1024 * 1024):
+    if lock['version'] != 'release-20261109.0' or not lock.get('sourceRevision'):
         raise ValueError('Unsupported offline runtime lock')
-    for name, entry in lock['files'].items():
-        if (name.startswith('/') or '..' in Path(name).parts or not name
+    arches = lock.get('arches')
+    if not isinstance(arches, dict) or set(arches) != set(ARCHIVE_NAMES):
+        raise ValueError('Unsupported offline runtime lock architectures')
+    for name, entry in arches.items():
+        if (entry['url'] != 'https://github.com/google/gvisor/releases/download/release-20261109.0/' + ARCHIVE_NAMES[name]
                 or not 0 < entry['size'] < 128 * 1024 * 1024
                 or len(entry['sha256']) != 64):
-            raise ValueError('Invalid offline runtime binary entry')
-    return lock
+            raise ValueError('Unsupported offline runtime lock')
+        for path, pinned in entry['files'].items():
+            if (path.startswith('/') or '..' in Path(path).parts or not path
+                    or not 0 < pinned['size'] < 128 * 1024 * 1024
+                    or len(pinned['sha256']) != 64):
+                raise ValueError('Invalid offline runtime binary entry')
+    arch = arch if arch is not None else host_arch()
+    if arch not in arches:
+        raise ValueError('The offline runtime lock does not pin architecture: ' + arch)
+    entry = arches[arch]
+    return {'version': lock['version'], 'sourceRevision': lock['sourceRevision'], 'arch': arch,
+            'url': entry['url'], 'sha256': entry['sha256'], 'size': entry['size'], 'files': entry['files']}
 
 
 def extract_verified(archive, destination, lock):
@@ -71,7 +99,7 @@ def extract_verified(archive, destination, lock):
 
 def archive(cache, lock):
     cache.mkdir(parents=True, exist_ok=True)
-    target = cache / (lock['version'] + '.tar.bz2')
+    target = cache / (lock['version'] + '-' + lock['arch'] + '.tar.bz2')
     if target.exists() and target.stat().st_size == lock['size'] and sha256(target.read_bytes()) == lock['sha256']:
         return target
     temporary = None
