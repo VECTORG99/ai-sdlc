@@ -15,8 +15,22 @@ no model:
   installations and tests). Any read or parse failure drops the module from
   the platform path with a warning: its findings keep the per-package path.
 - select() picks, among the BOM's releases in the installed major line that
-  are newer than the installed one (pre-releases excluded), the release that
-  fixes the most findings, and the lowest such release.
+  are newer than the installed one, the release that fixes the most
+  findings, and the lowest such release.
+
+Invariants (everything else fails closed):
+
+- Versions: only the strict grammar VERSION_GRAMMAR (numbers, optionally a
+  Final, jre or android qualifier) is ranked or compared, by one comparator
+  (compare). A finding whose installed, fixed or managed version is outside
+  it is not fixable by a platform upgrade.
+- Coordinates: every groupId, artifactId and property name that reaches a
+  decision or an issue matches COORDINATE after property resolution.
+- XML: one strict path (parse_xml) for the module pom, the BOM POMs and the
+  metadata: UTF-8 only (no byte-order mark, no other declared encoding, no
+  undecodable bytes), no DTD or entity declaration, bounded size.
+- Structure: a singleton element that appears twice is ambiguous and raises
+  PlatformError (a missing one is simply absent).
 
 Rendering and arming live in vuln_issues (render_platform_upgrade, plan).
 """
@@ -26,60 +40,92 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-import vuln_schema as schema
-
 DEFAULT_REPOSITORY = 'https://repo1.maven.org/maven2'
 REPOSITORY_URL = re.compile(r'https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~%+-]{1,200}){0,8}/?')
-COORDINATE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}')
-PROPERTY_REF = re.compile(r'\$\{([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})\}')
+COORDINATE = re.compile(r'[A-Za-z0-9_.-]{1,100}')
+PACKAGE = re.compile(r'[A-Za-z0-9_.-]{1,100}:[A-Za-z0-9_.-]{1,100}')
+PROPERTY_REF = re.compile(r'\$\{([A-Za-z0-9_.-]{1,100})\}')
+# The only versions ranked or compared: 1 to 5 numeric segments, optionally one release qualifier
+# (Final) or build flavor of one release line (jre, android), as Quarkus (3.33.2.1, 4.1.140.Final),
+# Jackson and Guava (33.7.2-jre) publish them. Maven orders "-1" below ".1" and has qualifier rules
+# this module does not reimplement, so any other form is refused rather than guessed.
+VERSION_GRAMMAR = re.compile(r'(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8})){0,4}(?:[.-](Final|jre|android))?')
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_POM_BYTES = 4 * 1024 * 1024
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_IMPORTS = 8
 DEFAULT_MAX_CANDIDATES = 64
 FETCH_SECONDS = 30
-# Build flavors of one release line (Guava publishes 33.7.2-jre and 33.7.2-android).
-FLAVOR = re.compile(r'(.*[0-9])-(jre|android)')
+XML_DECLARATION = re.compile(r'<\?xml\b[^>]*\?>')
+DECLARED_ENCODING = re.compile(r'''\bencoding\s*=\s*["']([^"']*)["']''')
 
 
 class PlatformError(ValueError):
     """A manifest, BOM or metadata read failed or is outside the supported shape. Messages carry
-    coordinates and paths only, never response bodies."""
+    validated coordinates and paths only, never response bodies."""
 
 
 # ---------------------------------------------------------------- versions
 
+def valid_version(version):
+    return isinstance(version, str) and bool(VERSION_GRAMMAR.fullmatch(version))
+
+
+def _version_key(version):
+    numbers = [int(n) for n in re.findall(r'[0-9]+', version)]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()
+    return numbers
+
+
 def compare(left, right):
-    """Maven order, flavor-aware: 33.7.2-jre and 33.7.2-android are the same release."""
-    a, b = FLAVOR.fullmatch(left), FLAVOR.fullmatch(right)
-    if a and b:
-        return schema.maven_compare(a.group(1), b.group(1))
-    return schema.maven_compare(left, right)
+    """The one comparator for ranking and fix checks, on VERSION_GRAMMAR versions only: numeric
+    segments in order, trailing zeros ignored; Final is the release itself and jre/android are
+    flavors of the same release (33.7.2-jre meets 33.7.2-android). Raises PlatformError otherwise."""
+    if not (valid_version(left) and valid_version(right)):
+        raise PlatformError('version outside the supported grammar')
+    a, b = _version_key(left), _version_key(right)
+    return (a > b) - (a < b)
 
 
 def major(version):
-    match = re.match(r'[0-9]+', version)
-    return int(match.group()) if match else None
+    return int(re.match(r'[0-9]+', version).group()) if valid_version(version) else None
 
 
 def candidates(versions, installed):
-    """Releases of the installed major line newer than the installed one, ascending. Pre-releases
-    (Alpha, Beta, milestones, CR, RC) and snapshots are not releases (schema.maven_release)."""
+    """Releases of the installed major line newer than the installed one, ascending. Only
+    VERSION_GRAMMAR versions qualify, so Alpha, Beta, milestone, CR, RC, SNAPSHOT and any other
+    qualified form never do."""
+    if not valid_version(installed):
+        raise PlatformError('the installed BOM version is outside the supported grammar')
     line = major(installed)
-    found = {v for v in versions if schema.maven_release(v) and major(v) == line and compare(v, installed) > 0}
-    return sorted(found, key=functools.cmp_to_key(schema.maven_compare))
+    found = {v for v in versions if valid_version(v) and major(v) == line and compare(v, installed) > 0}
+    return sorted(found, key=functools.cmp_to_key(compare))
 
 
 # ---------------------------------------------------------------- XML
 
-def _parse_xml(raw, limit, what):
+def parse_xml(raw, limit, what):
+    """The one XML path: bounded, UTF-8 only, no DTD or entity declaration, well-formed."""
     if not isinstance(raw, (bytes, bytearray)) or len(raw) > limit:
         raise PlatformError(f'{what} exceeds the size bound')
-    # No DTD at all: refuses entity expansion and external entities before parsing.
-    if b'<!DOCTYPE' in raw or b'<!ENTITY' in raw:
-        raise PlatformError(f'{what} declares a DTD')
+    raw = bytes(raw)
+    if raw[:3] == b'\xef\xbb\xbf' or raw[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in raw:
+        raise PlatformError(f'{what} is not plain UTF-8 (byte-order mark or NUL)')
     try:
-        return ET.fromstring(bytes(raw))
+        text = raw.decode('utf-8', errors='strict')
+    except UnicodeDecodeError:
+        raise PlatformError(f'{what} is not valid UTF-8') from None
+    declaration = XML_DECLARATION.match(text)
+    if declaration:
+        encoding = DECLARED_ENCODING.search(declaration.group())
+        if encoding and encoding.group(1).lower() not in ('utf-8', 'utf8'):
+            raise PlatformError(f'{what} declares an encoding other than UTF-8')
+    upper = text.upper()
+    if '<!DOCTYPE' in upper or '<!ENTITY' in upper:
+        raise PlatformError(f'{what} declares a DTD or entity')
+    try:
+        return ET.fromstring(raw)
     except (ET.ParseError, ValueError):
         raise PlatformError(f'{what} is not well-formed XML') from None
 
@@ -88,20 +134,25 @@ def _local(tag):
     return tag.rsplit('}', 1)[-1] if isinstance(tag, str) else ''
 
 
-def _child(node, name):
-    found = [c for c in node if _local(c.tag) == name]
-    return found[0] if len(found) == 1 else None
-
-
 def _children(node, name):
     return [c for c in node if _local(c.tag) == name]
 
 
-def _path(node, *names):
+def _one(node, name, where):
+    """The single child element name, None when absent; two are ambiguous and raise."""
+    if node is None:
+        return None
+    found = _children(node, name)
+    if len(found) > 1:
+        raise PlatformError(f'{where} has more than one <{name}>')
+    return found[0] if found else None
+
+
+def _path(node, where, *names):
     for name in names:
+        node = _one(node, name, where)
         if node is None:
             return None
-        node = _child(node, name)
     return node
 
 
@@ -111,8 +162,20 @@ def _text(node):
     return (node.text or '').strip()
 
 
-def _leaf(node, name):
-    return _text(_child(node, name))
+def _leaf(node, name, where):
+    return _text(_one(node, name, where))
+
+
+def _properties(root, where):
+    """project/properties as name -> value; a property defined twice is ambiguous and raises."""
+    properties = {}
+    node = _one(root, 'properties', where)
+    for prop in node if node is not None else []:
+        name = _local(prop.tag)
+        if name in properties:
+            raise PlatformError(f'{where} defines a property more than once')
+        properties[name] = _text(prop)
+    return properties
 
 
 # ---------------------------------------------------------------- module pom
@@ -121,46 +184,51 @@ def analyze_pom(raw):
     """The BOM imports and the dependencies declared with a version in one pom.xml.
 
     Returns {'imports': [...], 'declared': {'group:artifact', ...}, 'unusable': [reason, ...]}.
-    An import is usable when no unusable import precedes it, its groupId and artifactId resolve
-    to literals and its version is a literal release or exactly "${name}", where name is defined once in project/properties
-    with a literal release and is read nowhere else but as the version of this import or of a
-    build plugin of the BOM's own groupId (the platform's Maven plugin moves with it)."""
-    root = _parse_xml(raw, MAX_MANIFEST_BYTES, 'The manifest')
+    An import is usable when no unusable import precedes it, its groupId and artifactId resolve to
+    COORDINATE literals, and its version is a VERSION_GRAMMAR literal or exactly "${name}", where
+    name is defined once in project/properties with such a literal and is read nowhere else but
+    as the version of this import or of a build plugin of the BOM's own groupId whose artifactId
+    resolves to a COORDINATE literal (the platform's Maven plugin moves with it)."""
+    where = 'The manifest'
+    root = parse_xml(raw, MAX_MANIFEST_BYTES, where)
     if _local(root.tag) != 'project':
         raise PlatformError('The manifest is not a Maven project')
-    properties, counts = {}, {}
-    for node in _children(root, 'properties'):
-        for prop in node:
-            if not isinstance(prop.tag, str):
-                continue
-            name = _local(prop.tag)
-            counts[name] = counts.get(name, 0) + 1
-            properties[name] = _text(prop)
+    properties = _properties(root, where)
 
     def resolve(text):
         if text is None:
             return None
         match = PROPERTY_REF.fullmatch(text)
         if match:
-            name = match.group(1)
-            text = properties.get(name) if counts.get(name) == 1 else None
+            text = properties.get(match.group(1))
         return text if text is not None and COORDINATE.fullmatch(text) else None
 
     declared = set()
     for dependency in root.iter():
-        if _local(dependency.tag) != 'dependency' or _child(dependency, 'version') is None:
+        if _local(dependency.tag) != 'dependency':
             continue
-        group, artifact = resolve(_leaf(dependency, 'groupId')), resolve(_leaf(dependency, 'artifactId'))
-        declared.add(f'{group or _leaf(dependency, "groupId")}:{artifact or _leaf(dependency, "artifactId")}')
+        group, artifact = _leaf(dependency, 'groupId', where), _leaf(dependency, 'artifactId', where)
+        if _one(dependency, 'version', where) is not None:
+            # Unresolvable coordinates are recorded raw: they can never match a finding's package.
+            declared.add(f'{resolve(group) or group}:{resolve(artifact) or artifact}')
+
+    # Validate the build structure used to recognize platform plugins (duplicates are ambiguous).
+    build = _one(root, 'build', where)
+    for section in (build, _one(build, 'pluginManagement', where)):
+        plugins = _one(section, 'plugins', where)
+        for plugin in _children(plugins, 'plugin') if plugins is not None else []:
+            for name in ('groupId', 'artifactId', 'version'):
+                _one(plugin, name, where)
 
     imports, unusable = [], []
-    managed = _path(root, 'dependencyManagement', 'dependencies')
+    managed = _path(root, where, 'dependencyManagement', 'dependencies')
     for dependency in _children(managed, 'dependency') if managed is not None else []:
-        if _leaf(dependency, 'scope') != 'import' or _leaf(dependency, 'type') != 'pom':
+        if _leaf(dependency, 'scope', where) != 'import' or _leaf(dependency, 'type', where) != 'pom':
             continue
-        group, artifact = resolve(_leaf(dependency, 'groupId')), resolve(_leaf(dependency, 'artifactId'))
-        text = _leaf(dependency, 'version')
-        name = f'{group or "?"}:{artifact or "?"}'
+        group = resolve(_leaf(dependency, 'groupId', where))
+        artifact = resolve(_leaf(dependency, 'artifactId', where))
+        text = _leaf(dependency, 'version', where)
+        name = f'{group}:{artifact}' if group and artifact else 'with non-literal coordinates'
         if unusable:
             # The first import that manages a package wins: what an unusable import manages is unknown,
             # so no later import can be assumed to control a package.
@@ -173,20 +241,21 @@ def analyze_pom(raw):
                  'element': dependency}
         reference = PROPERTY_REF.fullmatch(text)
         if reference is None:
-            if not schema.maven_release(text):
-                unusable.append(f'the BOM import {name} version is not a literal release')
+            if not valid_version(text):
+                unusable.append(f'the BOM import {name} version is outside the supported grammar')
                 continue
             entry['version'] = text
         else:
             prop = reference.group(1)
-            value = properties.get(prop) if counts.get(prop) == 1 else None
-            if value is None or not schema.maven_release(value):
-                unusable.append(f'the BOM import {name} version property {prop} is not defined once in the pom '
-                                'with a literal release')
+            value = properties.get(prop)
+            if not valid_version(value):
+                unusable.append(f'the BOM import {name} version property {prop} is not defined in the pom with a '
+                                'literal version of the supported grammar')
                 continue
             plugins = _property_readers(root, prop, dependency, group, resolve)
             if plugins is None:
-                unusable.append(f'the BOM import {name} version property {prop} is also read outside the import')
+                unusable.append(f'the BOM import {name} version property {prop} is also read outside the import '
+                                'and the platform plugins, or a platform plugin has no literal artifactId')
                 continue
             entry.update(version=value, property=prop, plugins=plugins)
         imports.append(entry)
@@ -198,12 +267,13 @@ def analyze_pom(raw):
 
 
 def _property_readers(root, prop, bom, group, resolve):
-    """The build plugins (group:artifact) that read prop as their version, or None when any text,
-    attribute or element name other than the definition, the import's version and those plugin
-    versions mentions it."""
+    """The build plugins (group:artifact, COORDINATE literals) that read prop as their version, or
+    None when any text, attribute or element name other than the definition, the import's version
+    and those plugin versions mentions it, or such a plugin's artifactId is not a literal."""
     ref, plugins = '${' + prop + '}', set()
     plugin_parents = (['project', 'build', 'plugins', 'plugin'],
                       ['project', 'build', 'pluginManagement', 'plugins', 'plugin'])
+    where = 'The manifest'
 
     def walk(node, parent, chain):
         names = chain + [_local(node.tag)]
@@ -217,8 +287,11 @@ def _property_readers(root, prop, bom, group, resolve):
             if parent is bom:
                 pass
             elif (names[:-1] in plugin_parents
-                  and resolve(_leaf(parent, 'groupId') or 'org.apache.maven.plugins') == group):
-                plugins.add(f'{group}:{_leaf(parent, "artifactId")}')
+                  and resolve(_leaf(parent, 'groupId', where) or 'org.apache.maven.plugins') == group):
+                artifact = resolve(_leaf(parent, 'artifactId', where))
+                if artifact is None:
+                    return False
+                plugins.add(f'{group}:{artifact}')
             else:
                 return False
         return all(walk(c, node, names) for c in node)
@@ -229,41 +302,43 @@ def _property_readers(root, prop, bom, group, resolve):
 # ---------------------------------------------------------------- BOM and metadata
 
 def managed_versions(raw, what):
-    """group:artifact -> literal version from a BOM's own dependencyManagement. Entries with a
-    classifier or a non-jar type are skipped; ${name} resolves against the BOM's properties only."""
-    root = _parse_xml(raw, MAX_POM_BYTES, what)
+    """group:artifact -> version from a BOM's own dependencyManagement. Entries with a classifier
+    or a non-jar type are skipped; ${name} resolves against the BOM's properties only. A duplicated
+    singleton element or a package managed twice is ambiguous and raises. Versions are kept as
+    stated; callers compare and display only VERSION_GRAMMAR ones."""
+    root = parse_xml(raw, MAX_POM_BYTES, what)
     if _local(root.tag) != 'project':
         raise PlatformError(f'{what} is not a Maven project')
-    properties = {}
-    for node in _children(root, 'properties'):
-        for prop in node:
-            if isinstance(prop.tag, str):
-                properties[_local(prop.tag)] = _text(prop)
+    properties = _properties(root, what)
     managed = {}
-    section = _path(root, 'dependencyManagement', 'dependencies')
+    section = _path(root, what, 'dependencyManagement', 'dependencies')
     for dependency in _children(section, 'dependency') if section is not None else []:
-        if _leaf(dependency, 'classifier') or (_leaf(dependency, 'type') or 'jar') != 'jar':
+        group, artifact, version = (_leaf(dependency, 'groupId', what), _leaf(dependency, 'artifactId', what),
+                                    _leaf(dependency, 'version', what))
+        if _leaf(dependency, 'classifier', what) or (_leaf(dependency, 'type', what) or 'jar') != 'jar':
             continue
-        group, artifact, version = (_leaf(dependency, 'groupId'), _leaf(dependency, 'artifactId'),
-                                    _leaf(dependency, 'version'))
         reference = PROPERTY_REF.fullmatch(version or '')
         if reference:
             version = properties.get(reference.group(1))
-        if (group and artifact and version and COORDINATE.fullmatch(group) and COORDINATE.fullmatch(artifact)
-                and schema.VERSION.fullmatch(version)):
-            managed.setdefault(f'{group}:{artifact}', version)
+        if not (group and artifact and COORDINATE.fullmatch(group) and COORDINATE.fullmatch(artifact)):
+            continue
+        key = f'{group}:{artifact}'
+        if key in managed:
+            raise PlatformError(f'{what} manages a package more than once')
+        managed[key] = version if isinstance(version, str) else None
     return managed
 
 
 def metadata_versions(raw, group, artifact):
-    root = _parse_xml(raw, MAX_METADATA_BYTES, f'The metadata of {group}:{artifact}')
+    what = f'The metadata of {group}:{artifact}'
+    root = parse_xml(raw, MAX_METADATA_BYTES, what)
     if _local(root.tag) != 'metadata':
-        raise PlatformError(f'The metadata of {group}:{artifact} is malformed')
-    versions = _path(root, 'versioning', 'versions')
+        raise PlatformError(f'{what} is malformed')
+    versions = _path(root, what, 'versioning', 'versions')
     found = [_text(v) for v in _children(versions, 'version')] if versions is not None else []
     if not found or len(found) > 5000:
-        raise PlatformError(f'The metadata of {group}:{artifact} lists no versions')
-    return [v for v in found if v and schema.VERSION.fullmatch(v)]
+        raise PlatformError(f'{what} lists no versions')
+    return [v for v in found if valid_version(v)]
 
 
 class MavenRepository:
@@ -282,7 +357,7 @@ class MavenRepository:
         if self.reads > self.max_reads:
             raise PlatformError('Maven repository reads exceeded the bound')
         if any(not COORDINATE.fullmatch(p) or '..' in p for p in parts):
-            raise PlatformError(f'Invalid Maven coordinate in {what}')
+            raise PlatformError('Invalid Maven coordinate in a repository path')
         relative = '/'.join(parts)
         if self.directory is not None:
             base = os.path.realpath(self.directory)
@@ -311,8 +386,8 @@ class MavenRepository:
         return metadata_versions(raw, group, artifact)
 
     def managed(self, group, artifact, version):
-        if not schema.maven_release(version):
-            raise PlatformError(f'{group}:{artifact}:{version} is not a release')
+        if not valid_version(version):
+            raise PlatformError(f'{group}:{artifact} version is outside the supported grammar')
         what = f'The POM of {group}:{artifact}:{version}'
         raw = self._read(group.split('.') + [artifact, version, f'{artifact}-{version}.pom'], MAX_POM_BYTES, what)
         return managed_versions(raw, what)
@@ -325,16 +400,17 @@ def module_dir(manifest):
 
 
 def eligible(finding):
-    """Whether a finding can be fixed by a platform upgrade of its manifest at all: a parsed Maven
-    dependency of an existing pom.xml that is the root of the finding's module, with one installed
-    version and a fixed release above it."""
+    """Whether a finding can be considered for a platform upgrade of its manifest: a parsed Maven
+    dependency (group:artifact coordinates) of an existing pom.xml that is the root of the
+    finding's module, with one installed version and a fixed version. Versions are checked
+    against the grammar by assign(), which records a reason."""
     if finding['category'] != 'dependency' or finding['triage']['method'] != 'deterministic':
         return False
     c = finding['component']
     manifest, fixed, versions = c['manifest'], c['fixedVersion'], c['versions']
-    if (c['ecosystem'] != 'maven' or not manifest or manifest.rsplit('/', 1)[-1] != 'pom.xml'
-            or finding['correlation']['pathExists'] is not True or len(versions) != 1
-            or fixed is None or not schema.maven_release(fixed) or compare(fixed, versions[0]) <= 0):
+    if (c['ecosystem'] != 'maven' or not PACKAGE.fullmatch(c['name']) or not manifest
+            or manifest.rsplit('/', 1)[-1] != 'pom.xml' or finding['correlation']['pathExists'] is not True
+            or len(versions) != 1 or fixed is None):
         return False
     directory = manifest.rsplit('/', 1)[0] if '/' in manifest else None
     return finding['module'] == directory
@@ -348,7 +424,8 @@ def prepare(findings, read_manifest, repository, max_candidates=DEFAULT_MAX_CAND
     """The platform context of each manifest with eligible findings:
     {manifest: {'declared': set, 'boms': [{groupId, artifactId, installed, property, plugins,
     installedManaged, candidates: [[version, managed], ...]}]}}, and warnings. A manifest whose
-    pom, BOM or metadata cannot be read gets no context (its findings keep today's path)."""
+    pom, BOM or metadata cannot be read gets no context (its findings keep today's path); an
+    unusable import is skipped with a warning."""
     context, warnings = {}, []
     by_manifest = {}
     for finding in findings:
@@ -375,6 +452,8 @@ def prepare(findings, read_manifest, repository, max_candidates=DEFAULT_MAX_CAND
                                  entry['groupId'], entry['artifactId'], v).items()) if n in names}]
                                  for v in releases]})
             context[manifest] = {'declared': pom['declared'], 'boms': boms, 'unusable': pom['unusable']}
+            for reason in pom['unusable']:
+                warnings.append(f'{manifest}: platform upgrade skips {reason}')
         except PlatformError as error:
             warnings.append(f'{manifest}: platform upgrade not planned, {error}; its findings keep the per-package path')
     return {'manifests': context, 'warnings': warnings}
@@ -384,13 +463,20 @@ def assign(finding, manifest_context):
     """(BOM index, None) for a finding the manifest's first managing BOM import controls, or
     (None, reason) when it stays on the per-package path."""
     c = finding['component']
-    name, installed = c['name'], c['versions'][0]
+    name, installed, fixed = c['name'], c['versions'][0], c['fixedVersion']
     if name in manifest_context['declared']:
         return None, f'{name} is declared with its own version in {c["manifest"]}'
+    if not (valid_version(installed) and valid_version(fixed)):
+        return None, f'the installed or fixed version of {name} is outside the supported version grammar'
+    if compare(fixed, installed) <= 0:
+        return None, f'the fixed version of {name} is not above the installed one'
     for index, bom in enumerate(manifest_context['boms']):
-        managed = bom['installedManaged'].get(name)
-        if managed is None:
+        if name not in bom['installedManaged']:
             continue
+        managed = bom['installedManaged'][name]
+        if not valid_version(managed):
+            return None, (f'{bom["artifactId"]} {bom["installed"]} manages {name} at a version outside the supported '
+                          'version grammar')
         if compare(managed, installed) != 0:
             return None, (f'{bom["artifactId"]} {bom["installed"]} manages {name} {managed}, not the installed '
                           f'{installed}, so another declaration selects it')
@@ -398,23 +484,29 @@ def assign(finding, manifest_context):
     return None, f'no usable BOM import of {c["manifest"]} manages {name}'
 
 
+def fixes(managed, finding):
+    """Whether a managed version fixes a finding (both in the grammar, by compare)."""
+    fixed = finding['component']['fixedVersion']
+    return valid_version(managed) and valid_version(fixed) and compare(managed, fixed) >= 0
+
+
 def select(bom, findings):
     """The lowest candidate release that fixes the most findings: (version, fixed fingerprints),
-    or (None, empty) when no candidate fixes any."""
+    or (None, empty) when no candidate fixes any. Ranking and fix checks use compare only."""
     best, chosen = 0, (None, frozenset())
-    for version, managed in bom['candidates']:
-        fixed = frozenset(f['fingerprint'] for f in findings
-                          if managed.get(f['component']['name'])
-                          and compare(managed[f['component']['name']], f['component']['fixedVersion']) >= 0)
+    ordered = sorted((c for c in bom['candidates'] if valid_version(c[0])),
+                     key=functools.cmp_to_key(lambda a, b: compare(a[0], b[0])))
+    for version, managed in ordered:
+        fixed = frozenset(f['fingerprint'] for f in findings if fixes(managed.get(f['component']['name']), f))
         if len(fixed) > best:
             best, chosen = len(fixed), (version, fixed)
     return chosen
 
 
 def managed_at(bom, version, name):
+    """A managed version for display: only VERSION_GRAMMAR values, otherwise None."""
     if version == bom['installed']:
-        return bom['installedManaged'].get(name)
-    for candidate, managed in bom['candidates']:
-        if candidate == version:
-            return managed.get(name)
-    return None
+        value = bom['installedManaged'].get(name)
+    else:
+        value = next((managed.get(name) for candidate, managed in bom['candidates'] if candidate == version), None)
+    return value if valid_version(value) else None

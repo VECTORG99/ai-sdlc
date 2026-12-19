@@ -410,14 +410,29 @@ PROVIDER_NAMES = {'github-code-scanning': 'GitHub code scanning alert', 'dependa
                   'sarif': 'SARIF result', 'file': 'Report finding', 'lightwell': 'Lightwell finding (simulated)'}
 
 
+# Alert pages that a link may point to, built only from the finding's validated repository and an
+# integer alert number; advisory links only from validated GHSA ids. No URL from any input (a
+# provider's html_url, a findings document's url) ever reaches an issue.
+ALERT_PAGES = {'dependabot': 'dependabot', 'github-code-scanning': 'code-scanning'}
+REFERENCE_TOKEN = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+REFERENCE_TOOL = re.compile(r'[A-Za-z0-9_. -]{1,64}')
+
+
 def _references(findings):
     out = []
     for finding in findings:
+        repository = finding['repository'] if schema.REPOSITORY.fullmatch(finding['repository']) else None
         for source in finding['sources']:
-            label = f'{PROVIDER_NAMES[source["provider"]]} {source["tool"]} {source["providerId"]}'
-            out.append(f'- [{schema.clean_text(label, 160)}]({source["url"]})' if source.get('url') else f'- {schema.clean_text(label, 160)}')
+            provider, tool, pid = source['provider'], source['tool'], source['providerId']
+            label = PROVIDER_NAMES[provider] + (f' {tool}' if REFERENCE_TOOL.fullmatch(tool) else '')
+            page = ALERT_PAGES.get(provider)
+            if page and repository and re.fullmatch(r'[1-9][0-9]{0,11}', pid):
+                out.append(f'- [{label} {pid}](https://github.com/{repository}/security/{page}/{pid})')
+            else:
+                out.append(f'- {label}' + (f' {pid}' if REFERENCE_TOKEN.fullmatch(pid) else ''))
         for ghsa in finding['identifiers']['ghsa']:
-            out.append(f'- [{ghsa}](https://github.com/advisories/{ghsa})')
+            if schema.GHSA.fullmatch(ghsa):
+                out.append(f'- [{ghsa}](https://github.com/advisories/{ghsa})')
     unique = list(dict.fromkeys(out))
     if len(unique) > 60:
         unique = unique[:60] + [f'- … and {len(unique) - 60} more references in the triage artifact']
@@ -739,8 +754,7 @@ def plan_platform(candidates, platform, policy, project):
             if f['fingerprint'] in fixed:
                 continue
             name, line = f['component']['name'], platform_bom.major(bom['installed'])
-            reach = [v for v, managed in bom['candidates'] if managed.get(name)
-                     and platform_bom.compare(managed[name], f['component']['fixedVersion']) >= 0]
+            reach = [v for v, managed in bom['candidates'] if platform_bom.fixes(managed.get(name), f)]
             if not reach:
                 reason = (f'no {line}.x release of {bom["artifactId"]} after {bom["installed"]} manages {name} at '
                           f'{f["component"]["fixedVersion"]} or later'
@@ -773,6 +787,8 @@ def plan_platform(candidates, platform, policy, project):
         summary.append(entry)
     for manifest, items in sorted(skipped.items()):
         summary.append({'manifest': manifest, 'bom': None, 'notCovered': items})
+        warnings += [f'{manifest}: not covered by a platform upgrade, {item["reason"]}; it keeps the per-package path'
+                     for item in items]
     return issues, covered, summary, warnings
 
 
