@@ -1,6 +1,8 @@
 # containers — build the component images; on main pushes, publish and sign them.
 #
-# Every component builds natively for linux/amd64 and linux/arm64 (the arm64
+# Every component but playwright-java builds natively for linux/amd64 and
+# linux/arm64 (playwright-java stays amd64-only until its Chrome for Testing
+# pin reaches a release upstream publishes for linux-arm64). The arm64
 # legs run on arm64 runners, never under emulation). Publication pushes the
 # per-architecture images as quay.io/os-santiago/ai-sdlc:<component>-<sha>-<arch>,
 # then the `manifest` job composes each pair into a multi-architecture index
@@ -50,6 +52,14 @@ jobs:
       matrix:
         component: [intake, admission-controller, orchestrator, worker, release-manager, relay, verifier, migrator, model-mailbox, artifact-builder, build-controller, deployer, browser-verifier, flow-console, delivery-controller, playwright-java]
         arch: [amd64, arm64]
+        # playwright-java pins Chrome for Testing 149.0.7827.55, which upstream
+        # publishes for linux64 only; linux-arm64 CfT builds first appear in
+        # later releases. Its arm64 leg waits for the Playwright/Chromium bump
+        # and stays amd64-only meanwhile; the manifest and sign jobs below
+        # expect exactly that per-component architecture set.
+        exclude:
+          - component: playwright-java
+            arch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Route Docker Hub pulls through mirror.gcr.io (issue #1175)
@@ -265,11 +275,13 @@ jobs:
               assert re.fullmatch(r'sha256:[0-9a-f]{64}', record['digest'])
               assert record['arch'] not in records, 'duplicate architecture identity'
               records[record['arch']] = record['digest']
-          assert set(records) == {'amd64', 'arm64'}, 'one identity per supported architecture, no more'
+          expected = {'amd64'} if component == 'playwright-java' else {'amd64', 'arm64'}
+          assert set(records) == expected, 'one identity per supported architecture, no more'
           for arch, digest in sorted(records.items()):
               print(arch + ':' + digest)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('amd64=' + records['amd64'] + '\n' + 'arm64=' + records['arm64'] + '\n')
+              for arch in sorted(records):
+                  output.write(arch + '=' + records[arch] + '\n')
           PY
       - name: Authenticate to Quay for trusted publication
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -289,7 +301,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess
-          for arch, digest in (('amd64', os.environ['AMD64']), ('arm64', os.environ['ARM64'])):
+          published = [(arch, os.environ.get(arch.upper(), '')) for arch in ('amd64', 'arm64')]
+          for arch, digest in [(a, d) for a, d in published if d]:
               raw = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect',
                                     'quay.io/os-santiago/ai-sdlc@' + digest, '--raw'],
                                    check=True, capture_output=True, text=True).stdout
@@ -314,7 +327,9 @@ jobs:
           ARM64: ${{ steps.images.outputs.arm64 }}
         run: |
           set -euo pipefail
-          docker buildx imagetools create -t "$TAG" "quay.io/os-santiago/ai-sdlc@$AMD64" "quay.io/os-santiago/ai-sdlc@$ARM64"
+          refs=("quay.io/os-santiago/ai-sdlc@$AMD64")
+          if [[ -n "${ARM64:-}" ]]; then refs+=("quay.io/os-santiago/ai-sdlc@$ARM64"); fi
+          docker buildx imagetools create -t "$TAG" "${refs[@]}"
           shown=$(docker buildx imagetools inspect "$TAG" | sed -n 's/^Digest:[[:space:]]*//p')
           raw=$(docker buildx imagetools inspect "$TAG" --raw | sha256sum | cut -d' ' -f1)
           [[ "$shown" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -322,7 +337,9 @@ jobs:
           media=$(docker buildx imagetools inspect "$TAG" --raw | python3 -c "import json,sys; print(json.load(sys.stdin)['mediaType'])")
           [[ "$media" == "application/vnd.oci.image.index.v1+json" || "$media" == "application/vnd.docker.distribution.manifest.list.v2+json" ]]
           count=$(docker buildx imagetools inspect "$TAG" --raw | python3 -c "import json,sys; print(len(json.load(sys.stdin)['manifests']))")
-          [[ "$count" == "2" ]]
+          expected=2
+          if [[ -z "${ARM64:-}" ]]; then expected=1; fi
+          [[ "$count" == "$expected" ]]
           echo "digest=$shown" >> "$GITHUB_OUTPUT"
           echo "index $TAG digest $shown with $count architecture entries"
       - name: Record immutable image identity
@@ -335,11 +352,12 @@ jobs:
           digest = os.environ['DIGEST']
           assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
           component = os.environ['COMPONENT']
+          platforms = ['linux/amd64'] if component == 'playwright-java' else ['linux/amd64', 'linux/arm64']
           pathlib.Path(component + '.json').write_text(json.dumps({
               'component': component, 'digest': digest,
               'repository': 'quay.io/os-santiago/ai-sdlc',
               'revision': os.environ['GITHUB_SHA'],
-              'platforms': ['linux/amd64', 'linux/arm64']
+              'platforms': platforms
           }) + '\n')
           PY
       # The identity artifact is the job's last step, after every step that can
@@ -394,7 +412,8 @@ jobs:
           assert identity['component'] == os.environ['COMPONENT']
           assert identity['repository'] == 'quay.io/os-santiago/ai-sdlc'
           assert identity['revision'] == os.environ['GITHUB_SHA']
-          assert identity['platforms'] == ['linux/amd64', 'linux/arm64']
+          expected = ['linux/amd64'] if os.environ['COMPONENT'] == 'playwright-java' else ['linux/amd64', 'linux/arm64']
+          assert identity['platforms'] == expected
           assert re.fullmatch(r'sha256:[0-9a-f]{64}', identity['digest'])
           component = os.environ['COMPONENT']
           seen = set()
@@ -410,7 +429,8 @@ jobs:
               assert len(data) == record['size']
               assert hashlib.sha256(data).hexdigest() == record['sha256']
               assert json.loads(data)['bomFormat'] == 'CycloneDX'
-          assert seen == {'amd64', 'arm64'}, 'one attested SBOM per architecture'
+          expected_arches = {'amd64'} if component == 'playwright-java' else {'amd64', 'arm64'}
+          assert seen == expected_arches, 'one attested SBOM per architecture'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('image=' + identity['repository'] + '@' + identity['digest'] + '\n')
           PY
@@ -446,4 +466,6 @@ jobs:
         run: |
           set -euo pipefail
           cosign attest --yes --type cyclonedx --predicate "$SBOM_DIR/$COMPONENT-amd64.cdx.json" "$IMAGE"
-          cosign attest --yes --type cyclonedx --predicate "$SBOM_DIR/$COMPONENT-arm64.cdx.json" "$IMAGE"
+          if [[ -f "$SBOM_DIR/$COMPONENT-arm64.cdx.json" ]]; then
+              cosign attest --yes --type cyclonedx --predicate "$SBOM_DIR/$COMPONENT-arm64.cdx.json" "$IMAGE"
+          fi

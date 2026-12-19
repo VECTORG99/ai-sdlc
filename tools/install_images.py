@@ -33,6 +33,16 @@ WORKFLOW_REF = 'refs/heads/main'
 # architecture of the pinned index digest with no arch-aware logic downstream.
 PLATFORMS = ['linux/amd64', 'linux/arm64']
 
+
+def expected_platforms(component):
+    """The signed publication's exact platform set per component. playwright-java
+    stays amd64-only until its pinned Chrome for Testing release exists for
+    linux-arm64 upstream; every other component covers the full pair. An exact
+    expectation, not a subset: a silent regression in either direction fails."""
+    if component in TOOLCHAIN_COMPONENTS:
+        return ['linux/amd64']
+    return PLATFORMS
+
 CERTIFICATE_IDENTITY = 'https://github.com/' + REPOSITORY + '/.github/workflows/containers.yml@' + WORKFLOW_REF
 CERTIFICATE_ISSUER = 'https://token.actions.githubusercontent.com'
 # Signing cutover sentinel. A revision whose tree contains this file (read by
@@ -187,7 +197,7 @@ def image_identity(raw, metadata, component, revision):
     if (not isinstance(identity, dict)
             or set(identity) != {'component', 'digest', 'repository', 'revision', 'platforms'}
             or identity['component'] != component or identity['repository'] != REGISTRY
-            or identity['revision'] != revision or identity['platforms'] != PLATFORMS
+            or identity['revision'] != revision or identity['platforms'] != expected_platforms(component)
             or not isinstance(identity['digest'], str) or not DIGEST.fullmatch(identity['digest'])):
         raise ValueError('Published image identity does not match the requested source')
     return identity

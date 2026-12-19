@@ -51,11 +51,16 @@ Before it writes any file, the resolver verifies the keyless signature of every
 resolved image digest (all nine, or up to sixteen with the `--include-*`
 options). On a push to `main`, the `images` job of `containers.yml` builds each
 image natively for linux/amd64 and linux/arm64 and pushes the per-architecture
-images, recording each digest and generating a CycloneDX SBOM of it. It uploads
+images, recording each digest and generating a CycloneDX SBOM of it. The one
+exception is playwright-java: its pinned Chrome for Testing release exists
+upstream for linux64 only, so it builds amd64-only until the
+Playwright/Chromium pins move to a release with linux-arm64 builds. It uploads
 each SBOM with its SHA-256 and size. The `manifest` job composes each pair of
-runnable image manifests into a multi-architecture index, pushes it as the
+runnable image manifests (the single manifest, for playwright-java) into a
+multi-architecture index, pushes it as the
 component tag and records the index digest as the published identity; the
-resolver verifies exactly that architecture set (`linux/amd64,linux/arm64`),
+resolver verifies exactly the per-component architecture set the pipeline
+publishes (`linux/amd64,linux/arm64`, or `linux/amd64` for playwright-java),
 so every cluster pulls its own architecture of the pinned index digest. The
 separate `sign` job is the only job that can request an OIDC token, and it runs
 no third-party action. It checks each SBOM's digest and size, then uses a

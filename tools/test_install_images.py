@@ -26,7 +26,7 @@ def run():
 
 def archive(component, *, changes=None, filename=None, extra=False, raw=None):
     identity = {'component': component, 'digest': 'sha256:' + 'b' * 64, 'repository': images.REGISTRY,
-                'revision': SHA, 'platforms': list(images.PLATFORMS)}
+                'revision': SHA, 'platforms': list(images.expected_platforms(component))}
     identity.update(changes or {})
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as z:
@@ -34,7 +34,8 @@ def archive(component, *, changes=None, filename=None, extra=False, raw=None):
         if extra:
             z.writestr('unexpected.json', '{}')
     data = stream.getvalue()
-    metadata = {'id': list(sorted(images.ARTIFACT_COMPONENTS)).index(component) + 1,
+    metadata = {'id': (sorted(images.ARTIFACT_COMPONENTS).index(component) + 1
+                       if component in images.ARTIFACT_COMPONENTS else 100),
                 'name': 'image-' + component, 'digest': 'sha256:' + hashlib.sha256(data).hexdigest(),
                 'size_in_bytes': len(data), 'expired': False, 'workflow_run': {'id': RUN, 'head_sha': SHA}}
     return data, metadata
@@ -173,7 +174,9 @@ class ImageResolutionTests(unittest.TestCase):
             data, metadata = archive(component)
             catalog['artifacts'].append(metadata)
             responses['actions/artifacts/' + str(metadata['id']) + '/zip'] = data
-        data, metadata = archive('worker', changes={'component': 'playwright-java'}, filename='playwright-java.json')
+        data, metadata = archive('worker', filename='playwright-java.json',
+                                 changes={'component': 'playwright-java',
+                                          'platforms': list(images.expected_platforms('playwright-java'))})
         catalog['artifacts'].append(dict(metadata, id=202, name='toolchain-image-playwright-java'))
         responses['actions/artifacts/202/zip'] = data
         catalog['total_count'] = len(catalog['artifacts'])
@@ -207,7 +210,7 @@ class ImageResolutionTests(unittest.TestCase):
     def test_cli_writes_the_toolchain_pin_beside_an_unchanged_lock(self):
         names = images.ARTIFACT_COMPONENTS | images.TOOLCHAIN_COMPONENTS
         identities = {name: {'component': name, 'digest': 'sha256:' + ('c' if name == 'playwright-java' else 'b') * 64,
-                             'repository': images.REGISTRY, 'revision': SHA, 'platforms': list(images.PLATFORMS)}
+                             'repository': images.REGISTRY, 'revision': SHA, 'platforms': list(images.expected_platforms(name))}
                       for name in names}
         lock = {'image': {'repository': images.REGISTRY, 'tag': SHA},
                 'components': {key: {'digest': identities[name]['digest']} for key, name in images.COMPONENTS.items()},
@@ -301,6 +304,26 @@ class ImageResolutionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             images.image_identity(data + b'x', metadata, 'worker', SHA)
 
+    def test_toolchain_identity_is_exactly_amd64_until_cft_linux_arm64_exists(self):
+        self.assertEqual(images.expected_platforms('playwright-java'), ['linux/amd64'])
+        self.assertEqual(images.expected_platforms('worker'), list(images.PLATFORMS))
+        data, metadata = archive('playwright-java')
+        identity = images.image_identity(data, metadata, 'playwright-java', SHA)
+        self.assertEqual(identity['platforms'], ['linux/amd64'])
+        # Exactness runs both ways: a toolchain identity claiming the full
+        # pair, dropping amd64, or listing nonsense is not what the pipeline
+        # publishes and must be refused, same as any core-component mutation.
+        for mutation in ({'platforms': list(images.PLATFORMS)}, {'platforms': ['linux/arm64']},
+                         {'platforms': ['linux/amd64', 'linux/amd64']}, {'platforms': []}):
+            with self.subTest(mutation=mutation):
+                data, metadata = archive('playwright-java', changes=mutation)
+                with self.assertRaises(ValueError):
+                    images.image_identity(data, metadata, 'playwright-java', SHA)
+        # A core component keeps requiring the full multi-architecture pair.
+        data, metadata = archive('worker', changes={'platforms': ['linux/amd64']})
+        with self.assertRaises(ValueError):
+            images.image_identity(data, metadata, 'worker', SHA)
+
     def test_real_child_output_and_time_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / 'gh'
@@ -321,7 +344,7 @@ class ImageResolutionTests(unittest.TestCase):
         import candidate_install
         identities = {name: {'component': name, 'digest': 'sha256:'+'b'*64,
                             'repository': images.REGISTRY, 'revision': SHA,
-                            'platforms': list(images.PLATFORMS)}
+                            'platforms': list(images.expected_platforms(name))}
                       for name in images.ARTIFACT_COMPONENTS | {'artifact-builder','build-controller','deployer'}}
         lock = {'image': {'repository': images.REGISTRY, 'tag': SHA},
                 'components': {key: {'digest': identities[name]['digest']} for key,name in images.COMPONENTS.items()},
@@ -364,7 +387,7 @@ DIGEST_B = 'sha256:' + 'b' * 64
 
 def identities(*components):
     return {name: {'component': name, 'digest': DIGEST_B, 'repository': images.REGISTRY,
-                   'revision': SHA, 'platforms': list(images.PLATFORMS)} for name in components}
+                   'revision': SHA, 'platforms': list(images.expected_platforms(name))} for name in components}
 
 
 def git_responses(revision, sentinel=True):
@@ -699,6 +722,12 @@ class SignatureVerificationTests(unittest.TestCase):
         # the same component matrix.
         self.assertEqual(workflow.count(component_list), 3)
         self.assertIn('arch: [amd64, arm64]', workflow)
+        # playwright-java stays amd64-only until Chrome for Testing publishes
+        # linux-arm64 for its pinned release: exactly one matrix exclusion,
+        # and the manifest/sign expectations key off the component name.
+        self.assertEqual(workflow.count('- component: playwright-java\n            arch: arm64'), 1)
+        self.assertIn("expected = {'amd64'} if component == 'playwright-java' else {'amd64', 'arm64'}", workflow)
+        self.assertIn("expected = ['linux/amd64'] if os.environ['COMPONENT'] == 'playwright-java' else ['linux/amd64', 'linux/arm64']", workflow)
         self.assertIn("runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}", workflow)
         self.assertIn('platforms: linux/${{ matrix.arch }}', workflow)
         self.assertNotIn('platforms: linux/amd64\n', workflow,
@@ -707,7 +736,7 @@ class SignatureVerificationTests(unittest.TestCase):
         # same run; sign never depends on the per-architecture builds directly.
         self.assertIn('needs: manifest', workflow)
         self.assertEqual(workflow.count('docker buildx imagetools create'), 1)
-        self.assertIn("'platforms': ['linux/amd64', 'linux/arm64']", workflow)
+        self.assertIn("platforms = ['linux/amd64'] if component == 'playwright-java' else ['linux/amd64', 'linux/arm64']", workflow)
         # Tags carry the architecture so one arch can never overwrite the other.
         self.assertIn('-${{ matrix.arch }}\n', workflow)
         # Per-architecture identities and SBOMs travel in arch-suffixed
