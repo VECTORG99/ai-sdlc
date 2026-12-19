@@ -184,8 +184,10 @@ issue. See [repository readiness](repository-readiness.md).
 
   When the lane check cannot run (role provisioning has not granted the
   intake its lane columns since the upgrade, or the query failed or timed
-  out), the issue is recorded as before and the intake logs a warning:
-  `warning: intake repository lane check unavailable, one lane per repository not enforced; recorded N issue transitions without it`.
+  out), the intake defers dispatch. It can still record the revision for
+  admission only. A complete scan retries after permissions recover. The
+  warning names the number of deferred transitions.
+  `warning: intake repository lane check unavailable, deferred N issue transitions`.
 - **Flow console.** An active hold is an `intake` event of kind `waiting`,
   step `held`, diagnostic `repository-busy`, dated at the hold's latest
   renewal, with `waitedMs` (how long it has waited until then; the hold began
@@ -196,10 +198,10 @@ issue. See [repository readiness](repository-readiness.md).
   ([flow console](flow-console.md)).
 - **Metrics.** `ai_sdlc_intake_held{reason="repository-busy"}` is the number
   of issues held after the intake's latest complete scan, and
-  `ai_sdlc_intake_lane_check_unavailable_total` counts revisions recorded
-  without the check ([metrics](metrics.md#intake-holds)). Alert on any
-  increase of the counter: one lane per repository is silently off while it
-  grows. When a complete scan cannot release the holds it no longer renews,
+  `ai_sdlc_intake_lane_check_unavailable_total` counts deferred
+  transitions ([metrics](metrics.md#intake-holds)). Alert on any
+  increase of the counter because dispatch is waiting for the lane check.
+  When a complete scan cannot release the holds it no longer renews,
   the intake logs
   `warning: intake could not release repository lane holds it no longer renews; the next complete scan retries`,
   counts it in `ai_sdlc_intake_hold_release_failures_total` and leaves the
@@ -244,7 +246,42 @@ reads 0.
 Concurrent lanes of one repository then stop with `base-moved` or at the merge
 gate once another lane merges, and need an operator re-label.
 
+## Module evidence and reservations
+
+Migration 0084 records a nullable scheduling hint on each accepted admission.
+A single explicit top-level module with a matching source prefix in the
+policy-bound manifest can qualify. Missing, ambiguous, cross-module and
+shared-build evidence leave the hint empty. Admission and publication rules
+are unchanged.
+
+The supported limit is one. Leave `AI_SDLC_INTAKE_LANE_LIMIT` unset or set
+it to `1`. The intake refuses other values before startup. The existing
+`AI_SDLC_INTAKE_CONCURRENT_LANES=true` opt-out bypasses scheduling entirely
+and provides no module isolation or concurrency bound.
+
+Each eligible dispatch records an immutable key in
+`intake_lane_reservations` with its repository, issue and generation, in the
+same transaction as the signed hand-off. At limit one, all reservations
+are exclusive. Legacy generations without rows are also exclusive. The
+module scheduler remains disabled until publication and merge can handle
+a new base. Its queue gives the oldest waiting issue priority. Only two
+distinct, proven source modules can share capacity. Delivery, a recent
+merge or an unresolved external intent blocks sharing.
+
+Before releasing an inactive reservation, intake fences the generation.
+A worker resuming after a fence cannot start another effect or capture
+a candidate. For scoped reservations, capture checks every changed path,
+including repairs and deletions, against `<module>/src/`. A path outside
+that directory stops capture and records drift. The next scan dispatches
+that issue revision exclusively once the repository is free. Admission
+edits cannot widen an existing reservation.
+
 ## Upgrade
+
+Apply migration 0084 and provision component roles together during the
+configuration upgrade. No backfill is required. For recovery keep the
+additive schema, leave the limit at one, and restore role grants before
+resuming scans. Do not remove reservations to unblock an issue.
 
 Migration 0072 creates `intake_lane_holds` empty and adds SELECT-only policies
 that admit the intake role to the later stages' rows, including external
@@ -254,11 +291,11 @@ that tells the intake only whether the admission controller's
 `plan-admission` hand-off of one event is exhausted; the intake reads no row
 of another producer's outbox. Role provisioning revokes the helper from
 every role and grants `EXECUTE` to the intake only. Role
-provisioning grants the intake only the state, lineage and time columns the
-check reads, plus a generation's authority revision (the public digest of the
+provisioning grants the intake only the state, lineage, module and time columns
+the check reads, plus a generation's authority revision (the public digest of the
 signed policy it ran under): no payload, receipt, proof, content digest or
 token column of a stage. Until role provisioning runs again, the check cannot
-read those columns and the intake records issues as before, logging the
+read those columns and the intake defers dispatch, logging the
 warning above and counting it. The configuration upgrade fence admits a
 source without 0072 (`store.IntakeLaneMigrations`): a hold is not work, and
 the next scan after the upgrade decides again.
@@ -287,5 +324,5 @@ the next scan after the upgrade decides again.
   This does not risk `base-moved` (the next issue's source is read after the
   earlier merge moved `main`), and the newer run delivers both changes; only
   the earlier issue's own delivery run is lost from view.
-- The check fails open when it cannot run; watch
+- If the check cannot run, dispatch waits. Watch
   `ai_sdlc_intake_lane_check_unavailable_total`.

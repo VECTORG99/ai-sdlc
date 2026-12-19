@@ -51,7 +51,13 @@ func signedEffect(component *bootstrap.Component, config intake.Config, trusted 
 		}
 		p := PolicyFromContract(trusted)
 		p.RequireAuthorizedAdmission = true
-		result := EvaluateInScope(Issue{Repository: snapshot.Repository, Number: snapshot.Issue.Number, Revision: snapshot.Revision, Title: snapshot.Issue.Title, Body: snapshot.Issue.Body, AcceptanceCriteria: normalizedevent.ExtractAcceptanceCriteria(snapshot.Issue.Body), RequestedBy: snapshot.Issue.User.Login, AuthorizedBy: snapshot.AuthorizedActor.Login}, p, boundScope(snapshot.Repository, policy.ProjectSHA256))
+		scope := boundScope(snapshot.Repository, policy.ProjectSHA256)
+		issue := Issue{Repository: snapshot.Repository, Number: snapshot.Issue.Number, Revision: snapshot.Revision, Title: snapshot.Issue.Title, Body: snapshot.Issue.Body, AcceptanceCriteria: normalizedevent.ExtractAcceptanceCriteria(snapshot.Issue.Body), RequestedBy: snapshot.Issue.User.Login, AuthorizedBy: snapshot.AuthorizedActor.Login}
+		result := EvaluateInScope(issue, p, scope)
+		var module string
+		if snapshot.Eligible && result.Decision == Accepted {
+			module = scope.LaneModule(scopefit.Issue{Title: issue.Title, Body: issue.Body, Criteria: issue.AcceptanceCriteria})
+		}
 		if !snapshot.Eligible {
 			result.Decision = Rejected
 			result.Reasons = []string{"Issue is closed or its current admission authorization was withdrawn."}
@@ -62,7 +68,7 @@ func signedEffect(component *bootstrap.Component, config intake.Config, trusted 
 		if err := decision.Validate(config); err != nil {
 			return nil, err
 		}
-		if err := store.UpsertAdmission(ctx, tx, store.AdmissionRecord{Repository: snapshot.Repository, IssueNumber: snapshot.Issue.Number, IssueRevision: snapshot.Revision + ":" + strconv.FormatInt(snapshot.Generation, 10), Decision: decision.Decision, Risk: decision.Risk, PolicyVersion: decision.PolicyVersion, Reasons: decision.Reasons, RequiredGates: decision.RequiredGates, CorrelationID: snapshot.ID()}); err != nil {
+		if err := store.UpsertAdmission(ctx, tx, store.AdmissionRecord{LaneModule: module, Repository: snapshot.Repository, IssueNumber: snapshot.Issue.Number, IssueRevision: snapshot.Revision + ":" + strconv.FormatInt(snapshot.Generation, 10), Decision: decision.Decision, Risk: decision.Risk, PolicyVersion: decision.PolicyVersion, Reasons: decision.Reasons, RequiredGates: decision.RequiredGates, CorrelationID: snapshot.ID()}); err != nil {
 			return nil, err
 		}
 		if feedbackEnabled() {

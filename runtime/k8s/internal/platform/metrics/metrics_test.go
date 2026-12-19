@@ -377,7 +377,7 @@ func TestIntakeHeldRecordsOnlyItsClosedReason(t *testing.T) {
 	}
 }
 
-func TestIntakeLaneCheckUnavailableCountsFailOpenRecords(t *testing.T) {
+func TestIntakeLaneCheckUnavailableCountsDeferredRecords(t *testing.T) {
 	before, _ := Default.Sample("ai_sdlc_intake_lane_check_unavailable_total")
 	IntakeLaneCheckUnavailable(2)
 	IntakeLaneCheckUnavailable(0)

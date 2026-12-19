@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/os-santiago/ai-sdlc/runtime/k8s/internal/intake"
 )
@@ -13,7 +18,7 @@ func TestHoldLinesNameNewHoldsOnly(t *testing.T) {
 	lines := holdLines(intake.ScanResult{Holds: []intake.Hold{{Issue: 65, Blocker: 64, Fresh: true}, {Issue: 66, Blocker: 64}}, LaneCheckUnavailable: 1})
 	want := []string{
 		"intake held issue #65: repository-busy (lane of issue #64 is not terminal)",
-		"warning: intake repository lane check unavailable, one lane per repository not enforced; recorded 1 issue transitions without it",
+		"warning: intake repository lane check unavailable, deferred 1 issue transitions",
 	}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("hold lines %q", lines)
@@ -48,5 +53,23 @@ func TestHoldLinesNameAdmissionOnlyAndRefusedIssues(t *testing.T) {
 	}
 	if !slices.Equal(lines, want) {
 		t.Fatalf("hold lines %q", lines)
+	}
+}
+
+func TestLaneLimitRefusedBeforeBootstrap(t *testing.T) {
+	if os.Getenv("LANE_LIMIT_CHILD") == "yes" {
+		os.Args = os.Args[:1]
+		main()
+		return
+	}
+	for _, n := range []string{"2", "0", "-1", "01", "bad"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLaneLimitRefusedBeforeBootstrap$")
+		cmd.Env = append(os.Environ(), "LANE_LIMIT_CHILD=yes", "AI_SDLC_INTAKE_LANE_LIMIT="+n)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil || !strings.HasSuffix(string(out), "AI_SDLC_INTAKE_LANE_LIMIT must be 1 until serialized publication is available\n") || strings.Count(string(out), "\n") != 1 {
+			t.Fatalf("limit %q got %v %q", n, err, out)
+		}
 	}
 }

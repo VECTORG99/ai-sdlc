@@ -389,3 +389,55 @@ func TestCandidateAndModelReservationSerializeAtBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestModuleLaneCaptureAndPausedHolder(t *testing.T) {
+	for _, tc := range []struct {
+		name, last    string
+		fenced, drift bool
+	}{
+		{"inside", "heroes/src/Z.java", false, false},
+		{"last-other", "villains/src/Z.java", false, true},
+		{"first-shared", ".github/workflows/build.yml", false, true},
+		{"sibling-prefix", "heroes-extra/src/Z.java", false, true},
+		{"expired", "heroes/src/Z.java", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, l, _, raw := candidateFixture(t, func(f *fixture) { f.candidateChanges = map[string]string{"heroes/src/A.java": "one", tc.last: "two"} })
+			if _, err := f.Admin.Pool.Exec(`INSERT INTO intake_lane_reservations(repository,issue_number,generation,module,fenced)
+ SELECT repository,issue_number,generation,'heroes',$1 FROM intake_heads`, tc.fenced); err != nil {
+				t.Fatal(err)
+			}
+			_, err := l.CaptureCandidate(context.Background(), raw)
+			var drift bool
+			var count int
+			if e := f.Admin.Pool.QueryRow(`SELECT drift,(SELECT count(*) FROM execution_candidates WHERE request_id=$1) FROM intake_lane_reservations`, l.durable.Claim.ID).Scan(&drift, &count); e != nil {
+				t.Fatal(e)
+			}
+			want := 1
+			if tc.drift || tc.fenced {
+				want = 0
+			}
+			if drift != tc.drift || count != want || (err == nil) != (want == 1) {
+				t.Fatalf("drift %v, candidates %d, error %v", drift, count, err)
+			}
+		})
+	}
+}
+
+func TestModuleLaneFencesPausedLaunch(t *testing.T) {
+	f := newLifecycleFixture(t)
+	l := f.open(t)
+	if _, err := f.Admin.Pool.Exec(`INSERT INTO intake_lane_reservations(repository,issue_number,generation,fenced)
+ SELECT repository,issue_number,generation,true FROM intake_heads`); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err := l.RunEffect(context.Background(), "config", func(context.Context, EffectInput) (store.LifecycleResult, error) {
+		calls++
+		return store.LifecycleResult{}, nil
+	})
+	var intents int
+	if e := f.Admin.Pool.QueryRow(`SELECT count(*) FROM execution_effects WHERE request_id=$1`, l.durable.Claim.ID).Scan(&intents); e != nil || err == nil || calls != 0 || intents != 0 {
+		t.Fatal(e, err, calls, intents)
+	}
+}

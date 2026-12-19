@@ -163,6 +163,9 @@ func (db *DB) BeginLifecycleEffect(ctx context.Context, l Lifecycle, kind string
 		if err != nil || phase != before {
 			return ErrExecution
 		}
+		if authorizeLaneEffect(ctx, tx, tx.QueryRowContext(ctx, `SELECT payload FROM execution_requests WHERE id=$1`, l.Claim.ID)) != nil {
+			return ErrExecution
+		}
 		effect.ConfigUID = configUID
 		effect.PodUID = podUID
 		if _, err = tx.ExecContext(ctx, `INSERT INTO execution_effects(request_id,kind,token) VALUES($1,$2,$3)`, l.Claim.ID, kind, effect.Token); err != nil {

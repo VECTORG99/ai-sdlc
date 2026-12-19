@@ -15,6 +15,7 @@ var verificationPrivileges = []string{
 	VerificationStopGrant,
 	`GRANT SELECT(id,repository,correlation_id) ON plans TO aisdlc_verifier`,
 	`GRANT SELECT(uuid,plan_id,status,issue_numbers,acceptance_criteria,depends_on) ON work_items TO aisdlc_verifier`,
+	`GRANT SELECT ON intake_lane_reservations TO aisdlc_verifier`,
 	`GRANT SELECT(repository,issue_number,generation,content_key) ON intake_heads TO aisdlc_verifier`,
 	`GRANT SELECT(repository,issue_number,generation,event_id,revision,config_digest,payload) ON intake_revisions TO aisdlc_verifier`,
 	`GRANT SELECT(repository,config_digest,watermark) ON intake_cursors TO aisdlc_verifier`,

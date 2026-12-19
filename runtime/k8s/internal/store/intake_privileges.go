@@ -26,25 +26,26 @@ var intakeReadinessPrivileges = []string{
 
 // intakeLanePrivileges serve one lane per repository (migration 0072,
 // docs/operations/repository-lanes.md): the intake records and releases its
-// own holds (no delete), and reads only the state, lineage and time columns
+// own holds (no delete), and reads only the state, lineage, module and time columns
 // of the later stages that RepositoryLaneBlocker needs to tell whether
 // another issue's lane may still merge or deliver (a stage's lease end, but
 // never its claim token). The only digest it reads is a generation's
 // authority revision (the public digest of the signed policy it ran under,
 // which the merge loop also matches); no payload, receipt, proof, content
-// digest or token column of a stage is granted, and nothing but the hold
-// record may be written. Whether the admission controller's plan-admission
+// digest or token column of a stage is granted, and only holds and
+// reservation fences may be written after dispatch. Whether the admission controller's plan-admission
 // hand-off of an event is exhausted is read through a SECURITY DEFINER
 // helper that returns that one bit (migration 0072); the intake reads no
 // other producer's outbox row.
 var intakeLanePrivileges = []string{
+	`GRANT SELECT, INSERT(repository,issue_number,generation,module), UPDATE(fenced) ON intake_lane_reservations TO aisdlc_intake`,
 	`GRANT SELECT(repository,issue_number,blocking_issue,reason,cause,base_revision,checking_since,cause_since,held_since,observed_at,released_at) ON intake_lane_holds TO aisdlc_intake`,
 	`GRANT INSERT(repository,issue_number,blocking_issue,reason,cause,base_revision,checking_since,cause_since) ON intake_lane_holds TO aisdlc_intake`,
 	`GRANT UPDATE(blocking_issue,reason,cause,base_revision,checking_since,cause_since,held_since,observed_at,released_at) ON intake_lane_holds TO aisdlc_intake`,
-	`GRANT SELECT(id,repository) ON plans TO aisdlc_intake`,
+	`GRANT SELECT(id,repository,correlation_id) ON plans TO aisdlc_intake`,
 	`GRANT SELECT(plan_id,uuid,issue_numbers,status,updated_at) ON work_items TO aisdlc_intake`,
 	`GRANT SELECT(repository,issue_number,generation) ON planning_heads TO aisdlc_intake`,
-	`GRANT SELECT(repository,issue_number,issue_revision,decision) ON admissions TO aisdlc_intake`,
+	`GRANT SELECT(repository,issue_number,issue_revision,decision,lane_module,correlation_id) ON admissions TO aisdlc_intake`,
 	`GRANT SELECT(id,work_item_uuid,authority_revision,state,expires_at,updated_at) ON execution_requests TO aisdlc_intake`,
 	`GRANT SELECT(id,candidate_id,state,expires_at,claim_until,created_at) ON verification_requests TO aisdlc_intake`,
 	`GRANT SELECT(id,verification_id,candidate_id,state,cleanup_state,expires_at,claim_until,created_at) ON review_runs TO aisdlc_intake`,

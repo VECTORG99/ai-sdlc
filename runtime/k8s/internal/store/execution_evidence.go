@@ -105,6 +105,7 @@ func readExecutionEvidence(ctx context.Context, q Querier, work, repository stri
         JOIN planning_heads ph ON ph.repository=ih.repository AND ph.issue_number=ih.issue_number
         JOIN admissions a ON a.repository=ir.repository AND a.issue_number=ir.issue_number AND a.issue_revision=ir.revision||':'||ir.generation::text
         WHERE w.uuid=$1 AND p.repository=$2
+        AND NOT EXISTS(SELECT FROM intake_lane_reservations l WHERE l.repository=ih.repository AND l.issue_number=ih.issue_number AND l.generation=ih.generation AND (l.fenced OR l.drift))
         AND ic.watermark IS NOT NULL AND ic.watermark<=clock_timestamp()+interval '5 seconds'
         AND io.observed_at<=clock_timestamp()+interval '5 seconds'
         AND octet_length(p.correlation_id)<=128 AND octet_length(w.status)<=32

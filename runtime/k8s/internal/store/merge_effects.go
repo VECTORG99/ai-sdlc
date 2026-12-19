@@ -68,6 +68,9 @@ func (j *MergeJournal) BeginMergeEffect(ctx context.Context, c MergeClaim, diges
 		if j.lockMerge(ctx, tx, c) != nil {
 			return ErrExecution
 		}
+		if authorizeLaneEffect(ctx, tx, tx.QueryRowContext(ctx, `SELECT p.payload FROM merge_requests m JOIN publication_requests p ON p.id=m.publication_id WHERE m.id=$1`, c.ID)) != nil {
+			return ErrExecution
+		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO merge_effects(request_id,token,request_digest) VALUES($1,$2,$3)`, c.ID, effect.Token, digest); e != nil {
 			return ErrExecution
 		}

@@ -120,7 +120,7 @@ var (
 		"CI-failure repair decisions of the release manager for a failed required check, by state (docs/operations/ci-failure-repair.md).",
 		OneOf("state", CIFailureRepairStates...))
 	intakeLaneCheckUnavailable = Default.NewCounter("ai_sdlc_intake_lane_check_unavailable_total",
-		"Eligible issue revisions the intake recorded without the repository lane check because it could not run (one lane per repository was not enforced for them).")
+		"Eligible issue revisions deferred because the repository lane check could not run.")
 	intakeReadinessFailOpen = Default.NewCounter("ai_sdlc_intake_readiness_fail_open_total",
 		"Eligible issue revisions the intake recorded without a ready repository, by warning: readiness-error (every readiness attempt ended in an infrastructure error), readiness-unclaimed, readiness-overdue, gate-unavailable (the gate could not run).",
 		OneOf("warning", IntakeReadinessWarnings...))
@@ -181,8 +181,8 @@ func IntakeHeld(reason string, held int) {
 // IntakeHoldReleaseFailed counts a complete scan whose hold release failed.
 func IntakeHoldReleaseFailed() { intakeHoldReleaseFailures.Inc() }
 
-// IntakeLaneCheckUnavailable counts eligible revisions recorded without the
-// repository lane check (the check failed open); n below 1 records nothing.
+// IntakeLaneCheckUnavailable counts eligible revisions deferred by the
+// repository lane check (the check failed closed); n below 1 records nothing.
 func IntakeLaneCheckUnavailable(n int) {
 	if n > 0 {
 		intakeLaneCheckUnavailable.Add(float64(n))

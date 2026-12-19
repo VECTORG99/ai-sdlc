@@ -333,7 +333,7 @@ func TestReadinessGateDoesNotReleaseWhileTheLaneCheckIsUnavailable(t *testing.T)
 	f.exec(t, `REVOKE SELECT ON delivery_runs FROM aisdlc_intake`)
 	f.exec(t, `REVOKE UPDATE ON intake_lane_holds FROM aisdlc_intake`)
 	result := f.scan(t)
-	if result.Recorded != 1 || result.LaneCheckUnavailable != 1 || len(result.ReadinessWarnings) != 0 {
+	if result.Recorded != 0 || result.LaneCheckUnavailable != 1 || len(result.ReadinessWarnings) != 0 {
 		t.Fatalf("%+v", result)
 	}
 }

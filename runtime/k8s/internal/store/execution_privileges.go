@@ -31,6 +31,7 @@ var executionPrivileges = []string{
 	`GRANT UPDATE(state,pipeline_run,config_map,revision,tree,summary_sha256,finished_at,pipeline) ON tool_calls TO aisdlc_worker`,
 	`GRANT SELECT(id,repository,correlation_id) ON plans TO aisdlc_worker`,
 	`GRANT SELECT(uuid,plan_id,status,issue_numbers,acceptance_criteria,depends_on) ON work_items TO aisdlc_worker`,
+	`GRANT SELECT, UPDATE(drift) ON intake_lane_reservations TO aisdlc_worker`,
 	`GRANT SELECT(repository,issue_number,generation,content_key) ON intake_heads TO aisdlc_worker`,
 	`GRANT SELECT(repository,issue_number,generation,event_id,revision,config_digest,payload) ON intake_revisions TO aisdlc_worker`,
 	`GRANT SELECT(repository,config_digest,watermark) ON intake_cursors TO aisdlc_worker`,

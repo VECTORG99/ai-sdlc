@@ -59,7 +59,7 @@ credentials or error text.
 | `ai_sdlc_intake_held` | gauge | `reason` | Eligible issues the intake holds after its latest complete scan (see below) |
 | `ai_sdlc_intake_readiness_fail_open_total` | counter | `warning` | Eligible revisions the intake recorded without a ready repository: the readiness gate failed open (see below) |
 | `ai_sdlc_intake_readiness_inherited_total` | counter | none | Eligible revisions the intake recorded on an earlier base revision's recent ready result while their own base revision was checked for the first time (`readiness-inherited`, see [repository readiness](repository-readiness.md#the-gate)) |
-| `ai_sdlc_intake_lane_check_unavailable_total` | counter | none | Eligible revisions the intake recorded without the repository lane check because it could not run (see below) |
+| `ai_sdlc_intake_lane_check_unavailable_total` | counter | none | Eligible revisions deferred by the repository lane check because it could not run (see below) |
 | `ai_sdlc_intake_hold_release_failures_total` | counter | none | Complete intake scans that could not release the holds they no longer renewed (see below) |
 | `ai_sdlc_receiver_rejections_total` | counter | `component`, `operation`, `reason` | Each signed delivery a component's runtime boundary or inbox refused |
 | `ai_sdlc_ci_failure_repair_steps_total` | counter | `state` | Each CI-failure repair decision for a failed required check (release manager; see below) |
@@ -361,10 +361,9 @@ min_over_time(ai_sdlc_intake_held{reason="repository-busy"}[2h]) >= 1
 ```
 
 `ai_sdlc_intake_lane_check_unavailable_total` counts eligible revisions the
-intake recorded without the lane check because it could not run (no lane
-grants before role provisioning ran again, or the query failed). The check
-fails open, so one lane per repository is not enforced for those revisions;
-the intake also logs a warning. Any increase needs attention:
+intake deferred because the lane check could not run (no lane
+grants before role provisioning ran again, or the query failed). The intake
+logs a warning and retries dispatch on a later scan. Any increase needs attention:
 
 ```promql
 increase(ai_sdlc_intake_lane_check_unavailable_total[1h]) > 0

@@ -19,6 +19,7 @@ type AdmissionRecord struct {
 	Reasons       []string
 	RequiredGates []string
 	CorrelationID string
+	LaneModule    string
 }
 
 // UpsertAdmission records (or re-records, idempotently) an admission
@@ -34,17 +35,18 @@ func UpsertAdmission(ctx context.Context, q Querier, rec AdmissionRecord) error 
 		return fmt.Errorf("marshal required gates: %w", err)
 	}
 	_, err = q.ExecContext(ctx, `
-		INSERT INTO admissions (repository, issue_number, issue_revision, decision, risk, policy_version, reasons, required_gates, correlation_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO admissions (repository, issue_number, issue_revision, decision, risk, policy_version, reasons, required_gates, correlation_id, lane_module)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''))
 		ON CONFLICT (repository, issue_number, issue_revision) DO UPDATE SET
 			decision = EXCLUDED.decision,
+			lane_module = EXCLUDED.lane_module,
 			risk = EXCLUDED.risk,
 			policy_version = EXCLUDED.policy_version,
 			reasons = EXCLUDED.reasons,
 			required_gates = EXCLUDED.required_gates,
 			correlation_id = EXCLUDED.correlation_id,
 			updated_at = now()
-	`, rec.Repository, rec.IssueNumber, rec.IssueRevision, rec.Decision, rec.Risk, rec.PolicyVersion, reasons, gates, rec.CorrelationID)
+	`, rec.Repository, rec.IssueNumber, rec.IssueRevision, rec.Decision, rec.Risk, rec.PolicyVersion, reasons, gates, rec.CorrelationID, rec.LaneModule)
 	if err != nil {
 		return fmt.Errorf("upsert admission: %w", err)
 	}

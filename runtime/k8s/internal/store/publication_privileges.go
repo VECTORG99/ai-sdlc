@@ -11,6 +11,7 @@ var publicationPrivileges = []string{
 	`GRANT SELECT ON execution_candidates,execution_requests,execution_lifecycles,execution_models,model_allocations,model_budgets TO aisdlc_release_manager`,
 	`GRANT SELECT(id,repository,correlation_id) ON plans TO aisdlc_release_manager`,
 	`GRANT SELECT(uuid,plan_id,status,issue_numbers,acceptance_criteria,depends_on) ON work_items TO aisdlc_release_manager`,
+	`GRANT SELECT ON intake_lane_reservations TO aisdlc_release_manager`,
 	`GRANT SELECT(repository,issue_number,generation,content_key) ON intake_heads TO aisdlc_release_manager`,
 	`GRANT SELECT(repository,issue_number,generation,event_id,revision,config_digest,payload) ON intake_revisions TO aisdlc_release_manager`,
 	`GRANT SELECT(repository,config_digest,watermark) ON intake_cursors TO aisdlc_release_manager`,

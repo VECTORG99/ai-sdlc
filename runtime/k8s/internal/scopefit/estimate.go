@@ -570,3 +570,61 @@ func bounded(names []string) []string {
 	}
 	return out
 }
+
+// LaneModule narrows scheduling only. Require an explicit, unambiguous
+// top-level source module with a manifest allow prefix. DeclaredModule
+// accepts trailing prose for repair hints, so require the entire field
+// here. No evidence ever widens the publication allow list.
+func (s *Scope) LaneModule(issue Issue) string {
+	if s == nil || !utf8.ValidString(issue.Title) || !utf8.ValidString(issue.Body) {
+		return ""
+	}
+	d, ok := DeclaredModule(issue.Title, issue.Body)
+	if !ok || !ValidModuleName(d.Module) || strings.Contains(d.Module, "/") || len(d.TitleScope) != 0 || !slices.Contains(s.modules, d.Module) {
+		return ""
+	}
+	e := s.Estimate(issue)
+	if e.Split || e.SuggestSplit || e.Outside || e.OutOfBounds {
+		return ""
+	}
+	clean := true
+	scanDeclarations(issue.Title, issue.Body, func(text string, _ bool) {
+		value := strings.TrimSpace(text)
+		if value != d.Module && value != "`"+d.Module+"`" {
+			clean = false
+		}
+	}, func(text string, word bool) {
+		if !word && text != d.Module {
+			clean = false
+		}
+	})
+	text := strings.ToLower(issue.Title + "\n" + issue.Body)
+	if !clean || strings.ContainsAny(text, "\\\x00") {
+		return ""
+	}
+	// A misspelled field can hide a conflicting module from the normal
+	// declaration grammar. Mentions are enough to withhold parallelism.
+	for _, names := range [][]string{s.modules, s.outside} {
+		for _, name := range names {
+			if name != "." && name != d.Module && !strings.Contains(name, "/") && strings.Contains(text, strings.ToLower(name)) {
+				return ""
+			}
+		}
+	}
+	for _, shared := range []string{"pom.xml", "build.gradle", "settings.gradle", ".github", "jenkinsfile", "makefile", "package-lock.json", "go.work"} {
+		if strings.Contains(text, shared) {
+			return ""
+		}
+	}
+	for _, p := range pathToken.FindAllString(text, -1) {
+		if !strings.HasPrefix(p, strings.ToLower(d.Module)+"/src/") || strings.Contains(p, "/../") {
+			return ""
+		}
+	}
+	for _, g := range s.globs {
+		if g.module == d.Module && strings.HasPrefix(g.prefix, d.Module+"/src") && !g.test {
+			return d.Module
+		}
+	}
+	return ""
+}

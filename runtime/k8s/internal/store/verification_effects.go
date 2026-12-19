@@ -54,6 +54,9 @@ func (db *DB) BeginVerificationEffect(ctx context.Context, c VerificationClaim, 
 		if lockVerification(ctx, tx, c) != nil {
 			return ErrExecution
 		}
+		if authorizeLaneEffect(ctx, tx, tx.QueryRowContext(ctx, `SELECT payload FROM verification_requests WHERE id=$1`, c.ID)) != nil {
+			return ErrExecution
+		}
 		if kind != "config" {
 			var ready bool
 			if tx.QueryRowContext(ctx, `SELECT resource_uid IS NOT NULL FROM verification_effects WHERE request_id=$1 AND kind='config'`, c.ID).Scan(&ready) != nil || !ready {

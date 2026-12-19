@@ -23,7 +23,7 @@ func (f *fixture) seedReadiness(t *testing.T) {
 }
 func (f *fixture) seedReadinessSnapshot(t *testing.T, snapshot intake.Snapshot) {
 	t.Helper()
-	if _, err := f.Admin.Pool.Exec(`TRUNCATE intake_observations,intake_heads,intake_revisions,intake_cursors,admission_heads,planning_heads,admissions`); err != nil {
+	if _, err := f.Admin.Pool.Exec(`TRUNCATE intake_lane_reservations,intake_observations,intake_heads,intake_revisions,intake_cursors,admission_heads,planning_heads,admissions`); err != nil {
 		t.Fatal(err)
 	}
 	admission := intake.Admission{Snapshot: snapshot, Decision: "accepted", Risk: "low", Reasons: []string{"Fixture admission."}, RequiredGates: []string{"tests", "quality", "security", "issue-coverage"}, PolicyVersion: "1.0.0"}
@@ -57,6 +57,7 @@ func (f *fixture) seedReadinessSnapshot(t *testing.T, snapshot intake.Snapshot) 
         GRANT SELECT (uuid,plan_id,status,issue_numbers,acceptance_criteria,depends_on) ON work_items TO aisdlc_worker;
         GRANT SELECT (repository,issue_number,generation,content_key) ON intake_heads TO aisdlc_worker;
         GRANT SELECT (repository,issue_number,generation,event_id,revision,config_digest,payload) ON intake_revisions TO aisdlc_worker;
+        GRANT SELECT, UPDATE(drift) ON intake_lane_reservations TO aisdlc_worker;
         GRANT SELECT (repository,config_digest,watermark) ON intake_cursors TO aisdlc_worker;
  GRANT SELECT (repository,issue_number,generation,config_digest,authority_revision,content_key,observed_at) ON intake_observations TO aisdlc_worker;
         GRANT SELECT (repository,issue_number,generation,event_id,payload) ON admission_heads,planning_heads TO aisdlc_worker;

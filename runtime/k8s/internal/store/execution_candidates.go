@@ -85,6 +85,7 @@ func (db *DB) CaptureLifecycleCandidateTraced(ctx context.Context, l Lifecycle, 
 		ExportSHA256: workspacebundle.Digest(export), ExportBytes: len(export), DeltaSHA256: workspacebundle.Digest(delta), Changes: len(d.Changes), Trace: trace}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	var drift bool
 	err = db.WithTx(ctx, func(tx *sql.Tx) error {
 		phase, _, pod, e := lockLifecycle(ctx, tx, l)
 		if e != nil || phase != "export-ready" {
@@ -181,6 +182,13 @@ func (db *DB) CaptureLifecycleCandidateTraced(ctx context.Context, l Lifecycle, 
 				return ErrExecution
 			}
 		}
+		drift, e = containLane(ctx, tx, l.Claim.ID, d.Changes)
+		if e != nil {
+			return ErrExecution
+		}
+		if drift {
+			return lifecycleCurrent(ctx, tx, l.Claim)
+		}
 		if _, e = tx.ExecContext(ctx, `INSERT INTO execution_candidates(request_id,allocation_id,pod_uid,source_sha,source_tree_sha256,candidate_tree_sha256,export_sha256,export_bytes,delta_sha256,delta,changes,model_calls,external_review_items,external_review_addressed,generation_trace)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, result.RequestID, result.AllocationID, result.PodUID, result.SourceSHA, result.SourceTreeSHA256, result.CandidateTreeSHA256, result.ExportSHA256, result.ExportBytes, result.DeltaSHA256, delta, result.Changes, result.ModelCalls, items, addressed, traced); e != nil {
 			return ErrExecution
@@ -198,7 +206,7 @@ func (db *DB) CaptureLifecycleCandidateTraced(ctx context.Context, l Lifecycle, 
 		}
 		return lifecycleCurrent(ctx, tx, l.Claim)
 	})
-	if err != nil {
+	if err != nil || drift {
 		return CandidateRecord{}, ErrExecution
 	}
 	return result, nil

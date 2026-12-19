@@ -392,3 +392,28 @@ func TestContextModulesBesideOneDeclarationNeverRefuse(t *testing.T) {
 		}
 	}
 }
+
+func TestLaneModuleRequiresUnambiguousSource(t *testing.T) {
+	s := quarkus()
+	for _, bad := range []string{
+		"",
+		"Module: unknown",
+		"Modul: rest-heroes\nModule: rest-villains",
+		"Modules: rest-heroes, rest-villains",
+		"Module: rest-heroes, unknown",
+		"Module: rest-heroes\npom.xml",
+		"Module: rest-heroes\n.github/workflows/ci.yml",
+		"Module: rest-heroes\nother/src/file",
+		"Module: rest-heroes\n\xff",
+		"Module: rest-heroes\nbuild.gradle.kts",
+	} {
+		if m := s.LaneModule(Issue{Body: bad}); m != "" {
+			t.Errorf("%q grants %q", bad, m)
+		}
+	}
+	for _, body := range []string{"Module: rest-heroes", "Module: `rest-heroes`", "### Module\nrest-heroes"} {
+		if got := s.LaneModule(Issue{Title: "Improve search", Body: body}); got != "rest-heroes" {
+			t.Error(body, got)
+		}
+	}
+}

@@ -121,7 +121,7 @@ func setup(t *testing.T) fixture {
 	if err := admin.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Pool.ExecContext(ctx, `TRUNCATE intake_observations,intake_cursors,intake_revisions,intake_heads,authorized_outbox,authorized_inbox,authorized_nonces`); err != nil {
+	if _, err := admin.Pool.ExecContext(ctx, `TRUNCATE intake_lane_reservations,intake_observations,intake_cursors,intake_revisions,intake_heads,authorized_outbox,authorized_inbox,authorized_nonces`); err != nil {
 		t.Fatal(err)
 	}
 	material, err := authority.Bootstrap("example/project", "production-test")

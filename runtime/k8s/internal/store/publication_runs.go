@@ -277,6 +277,9 @@ func (db *DB) BeginPublicationEffect(ctx context.Context, c PublicationClaim, ki
 		if lockPublication(ctx, tx, c) != nil {
 			return ErrExecution
 		}
+		if authorizeLaneEffect(ctx, tx, tx.QueryRowContext(ctx, `SELECT payload FROM publication_requests WHERE id=$1`, c.ID)) != nil {
+			return ErrExecution
+		}
 		// An external review repair republishes (tree, commit, republish);
 		// every other publication creates a branch and a pull request.
 		var payload []byte

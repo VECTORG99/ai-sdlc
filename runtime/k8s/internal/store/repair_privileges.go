@@ -4,6 +4,7 @@ var repairOrchestratorPrivileges = []string{
 	`GRANT SELECT ON review_repair_stops TO aisdlc_orchestrator`,
 	`GRANT SELECT ON model_calls TO aisdlc_orchestrator`,
 	`GRANT SELECT ON publication_handoffs TO aisdlc_orchestrator`,
+	`GRANT SELECT ON intake_lane_reservations TO aisdlc_orchestrator`,
 	`GRANT SELECT(repository,issue_number,generation,content_key) ON intake_heads TO aisdlc_orchestrator`,
 	`GRANT SELECT(repository,issue_number,generation,event_id,revision,config_digest,payload) ON intake_revisions TO aisdlc_orchestrator`,
 	`GRANT SELECT(repository,config_digest,watermark) ON intake_cursors TO aisdlc_orchestrator`,

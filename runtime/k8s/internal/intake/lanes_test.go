@@ -487,22 +487,29 @@ func TestStoppedLaneReleasesAfterSettleAndWithdrawnHoldIsReleased(t *testing.T) 
 	}
 }
 
-func TestConcurrentLanesOptionAndUnavailableCheckRecordAsBefore(t *testing.T) {
+func TestConcurrentLanesOptionAndUnavailableCheckDefersDispatch(t *testing.T) {
 	f := laneSetup(t, 100, 101)
 	f.poller.ConcurrentLanes = true
 	if result := f.scan(t); result.Recorded != 2 || len(result.Holds) != 0 {
 		t.Fatalf("concurrent lanes %+v", result)
 	}
 	// Without the lane grants (role provisioning has not run since the
-	// upgrade) the check cannot run: intake records as before and says so.
+	// upgrade) the check cannot run: intake defers dispatch and says so.
 	// (Every fixture provisions the roles again, so the revocation does not
 	// outlive this test.)
 	g := laneSetup(t, 102, 103)
 	if _, err := g.admin.Pool.Exec(`REVOKE SELECT ON delivery_runs FROM aisdlc_intake`); err != nil {
 		t.Fatal(err)
 	}
-	if result := g.scan(t); result.Recorded != 2 || len(result.Holds) != 0 || result.LaneCheckUnavailable != 2 {
+	if result := g.scan(t); result.Recorded != 0 || len(result.Queued) != 2 || len(result.Holds) != 0 || result.LaneCheckUnavailable != 2 {
 		t.Fatalf("unavailable lane check %+v", result)
+	}
+	if again := g.scan(t); again.Recorded != 0 || len(again.Queued) != 0 || again.LaneCheckUnavailable != 2 {
+		t.Fatal(again)
+	}
+	var reservations, dispatches int
+	if err := g.admin.Pool.QueryRow(`SELECT (SELECT count(*) FROM intake_lane_reservations),count(*) FROM intake_revisions WHERE convert_from(payload,'UTF8')::jsonb->>'admissionOnly' IS DISTINCT FROM 'true'`).Scan(&reservations, &dispatches); err != nil || reservations != 0 || dispatches != 0 {
+		t.Fatal(err, reservations, dispatches)
 	}
 }
 
@@ -968,5 +975,27 @@ func TestQuickRelabelBetweenScansIsANewAuthorization(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Simulate a scoped generation that was dispatched before reverting to
+// single-lane mode. A worker's drift marker survives a hold and the next
+// dispatch must be exclusive, once only.
+func TestModuleLaneDriftRequeuesExclusive(t *testing.T) {
+	f := laneSetup(t, 301)
+	if f.scan(t).Recorded != 1 {
+		t.Fatal("no first dispatch")
+	}
+	repo := f.poller.Config.Repository
+	f.exec(t, `UPDATE intake_lane_reservations SET module='heroes',drift=true WHERE repository=$1`, repo)
+	if result := f.scan(t); result.Recorded != 1 {
+		t.Fatal(result)
+	}
+	if result := f.scan(t); result.Recorded != 0 {
+		t.Fatal(result)
+	}
+	var old, current int
+	if err := f.admin.Pool.QueryRow(`SELECT count(*) FILTER(WHERE generation=1 AND fenced AND drift),count(*) FILTER(WHERE generation=2 AND NOT fenced AND module IS NULL) FROM intake_lane_reservations WHERE repository=$1`, repo).Scan(&old, &current); err != nil || old != 1 || current != 1 {
+		t.Fatal(err, old, current)
 	}
 }

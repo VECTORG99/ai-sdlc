@@ -53,8 +53,8 @@ type Hold struct {
 // ScanResult describes one poll. Scanned is false when the cursor was not
 // due. Held is the number of issues held after a complete scan (holds the
 // scan did not renew are released); Holds lists the holds this scan
-// recorded. LaneCheckUnavailable counts eligible revisions recorded without
-// a lane check because the check could not run (for example the intake
+// recorded. LaneCheckUnavailable counts eligible revisions deferred because
+// the check could not run (for example the intake
 // role lacks the lane grants before role provisioning ran again).
 //
 // HoldReleaseFailed is true when the scan could not release the holds it no
@@ -288,7 +288,9 @@ func (p Poller) scan(ctx context.Context, reserved lease) (ScanResult, error) {
 			// back to its recorded content). A hold record that cannot be
 			// written (role provisioning has not granted it yet) fails the
 			// scan only when this scan held an issue.
-			if !p.ConcurrentLanes {
+			if result.LaneCheckUnavailable > 0 {
+				result.HoldReleaseFailed = true
+			} else if !p.ConcurrentLanes {
 				if held, err := store.ReleaseStaleHolds(ctx, p.DB, p.Config.Repository, started); err == nil {
 					result.Held = held
 				} else if len(result.Holds) > 0 {
@@ -480,7 +482,15 @@ func (p Poller) record(ctx context.Context, snapshot Snapshot, leaseToken string
 			return nil
 		}
 		if previous == dispatchKey {
-			return observe(generation, dispatchKey)
+			drift, err := store.LaneDrift(ctx, tx, snapshot.Repository, snapshot.Issue.Number, generation)
+			if err != nil {
+				return err
+			}
+			if !drift {
+				return observe(generation, dispatchKey)
+			}
+			// A drifted dispatch gets a fresh exclusive generation. Even
+			// after a hold, its original revision remains marked.
 		}
 		// The head is this content's admission-only revision (issue #1355):
 		// admission decides it independently of the lane. A refused one
@@ -505,6 +515,7 @@ func (p Poller) record(ctx context.Context, snapshot Snapshot, leaseToken string
 		// write records the snapshot as the issue's next generation: an
 		// admission-only revision while a dispatch-time gate holds it, or
 		// a revision planning may dispatch.
+		var module string
 		write := func(admissionOnly bool) error {
 			key := dispatchKey
 			if admissionOnly {
@@ -521,6 +532,11 @@ func (p Poller) record(ctx context.Context, snapshot Snapshot, leaseToken string
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO intake_revisions(repository,issue_number,revision,generation,config_digest,event_id,payload) VALUES($1,$2,$3,$4,$5,$6,$7)`, snapshot.Repository, snapshot.Issue.Number, snapshot.Revision, snapshot.Generation, snapshot.ConfigDigest, snapshot.ID(), raw); err != nil {
 				return err
+			}
+			if snapshot.Eligible && !admissionOnly {
+				if err := store.ReserveLane(ctx, tx, snapshot.Repository, snapshot.Issue.Number, snapshot.Generation, module); err != nil {
+					return err
+				}
 			}
 			if err := delivery.Append(ctx, tx, policy, identity, snapshot.ID(), "admit-issue", raw); err != nil {
 				return err
@@ -544,11 +560,26 @@ func (p Poller) record(ctx context.Context, snapshot Snapshot, leaseToken string
 			return observe(snapshot.Generation, queuedKey)
 		}
 		if snapshot.Eligible && !p.ConcurrentLanes {
-			blocker, available, err := p.laneBlocker(ctx, tx, snapshot)
+			var queued int64
+			if queuedHead {
+				queued = generation
+			}
+			blocker, key, available, err := p.laneBlocker(ctx, tx, snapshot, queued)
+			module = key
 			if err != nil {
 				return err
 			}
-			outcome.laneUnavailable = !available
+			if !available {
+				outcome.laneUnavailable = true
+				if queuedHead {
+					return observe(generation, queuedKey)
+				}
+				if err := write(true); err != nil {
+					return err
+				}
+				outcome.queued = true
+				return observe(snapshot.Generation, queuedKey)
+			}
 			if blocker > 0 {
 				// Held: only an admission-only revision is recorded, so
 				// admission decides it now but no stage generates for it.
@@ -581,7 +612,7 @@ func (p Poller) record(ctx context.Context, snapshot Snapshot, leaseToken string
 		// the end of the scan.
 		// No hold is released while the lane check could not run (role
 		// provisioning older than its columns), as before readiness.
-		if snapshot.Eligible && !outcome.laneUnavailable && (!p.ConcurrentLanes || (p.Readiness && !outcome.readiness.unavailable)) {
+		if snapshot.Eligible && (!p.ConcurrentLanes || (p.Readiness && !outcome.readiness.unavailable)) {
 			if err := store.ReleaseIssueHold(ctx, tx, snapshot.Repository, snapshot.Issue.Number); err != nil {
 				return err
 			}
@@ -621,26 +652,25 @@ func (p Poller) admissionRefused(ctx context.Context, tx *sql.Tx, snapshot Snaps
 // laneBlocker takes the repository's lane lock and returns another issue
 // whose lane is not terminal, or 0. The check runs under a savepoint: when it
 // cannot run (available false), for example because role provisioning has
-// not granted the lane columns yet, the issue is recorded as before rather
-// than stopping intake, and the caller logs it.
-func (p Poller) laneBlocker(ctx context.Context, tx *sql.Tx, snapshot Snapshot) (int, bool, error) {
+// not granted the lane columns yet, only admission can run, and the caller logs it.
+func (p Poller) laneBlocker(ctx context.Context, tx *sql.Tx, snapshot Snapshot, queued int64) (int, string, bool, error) {
 	if err := store.LockRepositoryLane(ctx, tx, snapshot.Repository); err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT intake_lane_check`); err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
-	blocker, err := store.RepositoryLaneBlocker(ctx, tx, store.LaneQuery{Repository: snapshot.Repository, Issue: snapshot.Issue.Number, AuthorityRevision: snapshot.AuthorityRevision})
+	blocker, module, err := store.DispatchLane(ctx, tx, store.LaneQuery{Repository: snapshot.Repository, Issue: snapshot.Issue.Number, AuthorityRevision: snapshot.AuthorityRevision}, queued)
 	if err != nil {
 		if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT intake_lane_check`); rollbackErr != nil {
-			return 0, false, rollbackErr
+			return 0, "", false, rollbackErr
 		}
-		return 0, false, nil
+		return 0, "", false, nil
 	}
 	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT intake_lane_check`); err != nil {
-		return 0, false, err
+		return 0, "", false, err
 	}
-	return blocker, true, nil
+	return blocker, module, true, nil
 }
 
 // scanBound bounds one scan (PollScan), so a retried scan completes or fails

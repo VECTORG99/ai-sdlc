@@ -165,6 +165,7 @@ func componentDB(t *testing.T, f *fixture, component string) *store.DB {
         GRANT SELECT (uuid,plan_id,status,issue_numbers,acceptance_criteria,depends_on) ON work_items TO ` + role + `;
         GRANT SELECT (repository,issue_number,generation,content_key) ON intake_heads TO ` + role + `;
         GRANT SELECT (repository,issue_number,generation,event_id,revision,config_digest,payload) ON intake_revisions TO ` + role + `;
+        GRANT SELECT ON intake_lane_reservations TO ` + role + `;
         GRANT SELECT (repository,config_digest,watermark) ON intake_cursors TO ` + role + `;
         GRANT SELECT (repository,issue_number,generation,config_digest,authority_revision,content_key,observed_at) ON intake_observations TO ` + role + `;
         GRANT SELECT (repository,issue_number,generation,event_id,payload) ON admission_heads,planning_heads TO ` + role + `;

@@ -84,6 +84,7 @@ func (q LaneQuery) valid() bool {
 // are never returned.
 var ErrLaneCheck = errors.New("repository lane check unavailable")
 
+// laneBusyQuery supplies the busy issues to dispatch and the blocker check.
 // laneBlockerQuery returns the lowest other issue of the repository whose
 // lane is not terminal (or NULL), and whether the issue's own lane is not
 // terminal. Every branch but the quarantine is bounded
@@ -142,8 +143,8 @@ var ErrLaneCheck = errors.New("repository lane check unavailable")
 // publication or merge (renewed while the stage works), the publication, the
 // merge, and each repair hand-off or derivation. A generation's claim is not
 // activity: it is sized to the whole generation and outlives a stop.
-var laneBlockerQuery = `WITH lv AS MATERIALIZED (
- SELECT w.uuid, w.status, w.updated_at, i.value::int AS issue
+var laneBusyQuery = `WITH lv AS MATERIALIZED (
+ SELECT w.uuid, w.status, w.updated_at, p.correlation_id, i.value::int AS issue
  FROM work_items w JOIN plans p ON p.id=w.plan_id
  CROSS JOIN LATERAL jsonb_array_elements_text(w.issue_numbers) i(value)
  WHERE p.repository=$1 AND w.status IN ('ready','running')
@@ -180,7 +181,7 @@ var laneBlockerQuery = `WITH lv AS MATERIALIZED (
  SELECT x.work_item_uuid AS work, x.parent_review_id, x.parent_verification_id, x.child_request_id, x.expires_at, x.created_at
  FROM execution_repairs x WHERE x.work_item_uuid IN (SELECT uuid FROM lv)
 ), live AS (
- SELECT l.issue, l.status,
+ SELECT l.issue, l.status, l.correlation_id,
   EXISTS(SELECT 1 FROM mrg m WHERE m.work=l.uuid AND (m.state='merged' OR m.effect_done)) AS merged,
   EXISTS(SELECT 1 FROM ex x WHERE x.work=l.uuid AND ((x.state='queued' AND x.expires_at>clock_timestamp()) OR (x.state='claimed' AND x.expires_at>clock_timestamp()-$4::bigint*interval '1 second')))
   OR EXISTS(SELECT 1 FROM ver v WHERE v.work=l.uuid AND ((v.state='queued' AND v.expires_at>clock_timestamp()) OR (v.state='claimed' AND v.claim_until>clock_timestamp()-$5::bigint*interval '1 second')))
@@ -228,9 +229,8 @@ var laneBlockerQuery = `WITH lv AS MATERIALIZED (
  FROM publication_requests p JOIN execution_requests e ON e.id=p.candidate_id JOIN work_items w ON w.uuid=e.work_item_uuid JOIN plans pl ON pl.id=w.plan_id
  CROSS JOIN LATERAL jsonb_array_elements_text(w.issue_numbers) i(value)
  WHERE pl.repository=$1 AND p.id IN (SELECT publication_id FROM recent_merges UNION SELECT publication_id FROM uncertain_pubs)
-)
-SELECT min(issue) FILTER (WHERE issue<>$2), COALESCE(bool_or(issue=$2),false) FROM (
- SELECT h.issue_number AS issue FROM heads h
+), busy AS (
+ SELECT h.issue_number AS issue,false AS exclusive,h.event_id AS event_id FROM heads h
   WHERE NOT EXISTS(SELECT 1 FROM admissions a WHERE a.repository=$1 AND a.issue_number=h.issue_number AND a.issue_revision=h.revision||':'||h.generation AND a.decision<>'accepted')
    AND NOT EXISTS(SELECT 1 FROM authorized_outbox o WHERE o.producer='intake' AND o.event_id=h.event_id AND o.exhausted AND (o.lease_until IS NULL OR o.lease_until<=clock_timestamp()))
    AND NOT public.intake_plan_admission_exhausted('admission-'||h.event_id)
@@ -238,22 +238,24 @@ SELECT min(issue) FILTER (WHERE issue<>$2), COALESCE(bool_or(issue=$2),false) FR
    AND COALESCE(convert_from(h.payload,'UTF8')::jsonb->>'admissionOnly','false')<>'true'
    AND convert_from(h.payload,'UTF8')::jsonb->>'authorityRevision'=$3
  UNION ALL
- SELECT d.issue_number FROM delivery_runs d WHERE d.repository=$1 AND d.finished_at IS NULL
+ SELECT d.issue_number,true,NULL FROM delivery_runs d WHERE d.repository=$1 AND d.finished_at IS NULL
   AND d.state IN ('queued','claimed') AND d.updated_at>clock_timestamp()-$7::bigint*interval '1 second'
  UNION ALL
- SELECT t.issue FROM pub_items t WHERE t.publication_id IN (SELECT publication_id FROM recent_merges)
+ SELECT t.issue,true,NULL FROM pub_items t WHERE t.publication_id IN (SELECT publication_id FROM recent_merges)
  UNION ALL
- SELECT t.issue FROM pub_items t WHERE t.publication_id IN (SELECT publication_id FROM uncertain_pubs)
+ SELECT t.issue,true,NULL FROM pub_items t WHERE t.publication_id IN (SELECT publication_id FROM uncertain_pubs)
   AND NOT EXISTS(SELECT 1 FROM execution_requests e JOIN publication_requests p ON p.candidate_id=e.id JOIN merge_requests m ON m.publication_id=p.id
    WHERE e.work_item_uuid=t.uuid AND (m.state='merged' OR EXISTS(SELECT 1 FROM merge_effects f WHERE f.request_id=m.id AND f.completed_at IS NOT NULL)))
   AND NOT EXISTS(SELECT 1 FROM intake_heads h JOIN intake_revisions r ON r.repository=h.repository AND r.issue_number=h.issue_number AND r.generation=h.generation
    WHERE h.repository=$1 AND h.issue_number=t.issue AND h.generation>0 AND convert_from(r.payload,'UTF8')::jsonb->>'eligible'='false')
  UNION ALL
- SELECT l.issue FROM live l WHERE NOT l.merged AND (l.pending
+ SELECT l.issue,false,l.correlation_id FROM live l WHERE NOT l.merged AND (l.pending
   OR (l.waiting AND l.last_activity>clock_timestamp()-$5::bigint*interval '1 second')
   OR (l.awaiting_merge AND l.last_activity>clock_timestamp()-$9::bigint*interval '1 second')
   OR l.last_activity>clock_timestamp()-$4::bigint*interval '1 second')
-) busy`
+)`
+
+var laneBlockerQuery = laneBusyQuery + ` SELECT min(issue) FILTER (WHERE issue<>$2), COALESCE(bool_or(issue=$2),false) FROM busy`
 
 // RepositoryLaneBlocker returns the lowest other issue of the repository
 // whose lane is not terminal (laneBlockerQuery), or 0 when the intake may
@@ -354,7 +356,7 @@ func ReleaseIssueHoldReport(ctx context.Context, tx *sql.Tx, repository string, 
 // AdmissionRefused reports whether admission decided issue's revision
 // (the intake revision and generation, as admissions records them) and did
 // not accept it (issue #1355). An undecided revision is not refused. The
-// intake reads only the admission's decision column (intakeLanePrivileges);
+// intake reads the decision independently of the optional module evidence;
 // it runs in the intake's recording transaction.
 func AdmissionRefused(ctx context.Context, tx *sql.Tx, repository string, issue int, revision string, generation int64) (bool, error) {
 	if tx == nil || !laneRepository.MatchString(repository) || issue < 1 || !modelDigest.MatchString(revision) || generation < 1 {

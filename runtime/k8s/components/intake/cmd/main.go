@@ -64,7 +64,7 @@ func holdLines(result intake.ScanResult) []string {
 		lines = append(lines, "warning: intake could not release repository lane holds it no longer renews; the next complete scan retries")
 	}
 	if result.LaneCheckUnavailable > 0 {
-		lines = append(lines, fmt.Sprintf("warning: intake repository lane check unavailable, one lane per repository not enforced; recorded %d issue transitions without it", result.LaneCheckUnavailable))
+		lines = append(lines, fmt.Sprintf("warning: intake repository lane check unavailable, deferred %d issue transitions", result.LaneCheckUnavailable))
 	}
 	return lines
 }
@@ -111,6 +111,9 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if n := os.Getenv("AI_SDLC_INTAKE_LANE_LIMIT"); n != "" && n != "1" {
+		log.Fatal("AI_SDLC_INTAKE_LANE_LIMIT must be 1 until serialized publication is available")
 	}
 	component, err := bootstrap.Open(context.Background(), "intake")
 	if err != nil {

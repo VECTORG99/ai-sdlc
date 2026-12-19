@@ -33,6 +33,9 @@ func (db *DB) BeginReviewEffect(ctx context.Context, c ReviewClaim, kind string)
 		if lockReview(ctx, tx, c) != nil || reviewPending(ctx, tx, c) != nil {
 			return ErrExecution
 		}
+		if authorizeLaneEffect(ctx, tx, tx.QueryRowContext(ctx, `SELECT v.payload FROM review_runs r JOIN verification_requests v ON v.id=r.verification_id WHERE r.id=$1`, c.ID)) != nil {
+			return ErrExecution
+		}
 		name, e := reviewEffectName(ctx, tx, c, kind)
 		if e != nil {
 			return e
