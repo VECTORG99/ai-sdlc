@@ -1,5 +1,6 @@
 """Render and validate the reviewed Tekton task catalog and its run tool."""
 import argparse
+import base64
 import contextlib
 import copy
 import hashlib
@@ -1400,7 +1401,7 @@ class OverlayTaskTests(unittest.TestCase):
     def vectors(self):
         return json.loads(OVERLAY_VECTORS.read_text())
 
-    def resolve(self, artifacts, key=None, fail_on=None, extensions=None, corrupt=()):
+    def resolve(self, artifacts, key=None, fail_on=None, extensions=None, corrupt=(), platform_pom=None):
         """Run the resolve step with a recording mvn stub; return the result
         and the recorded invocations (argv, working directory listing).
 
@@ -1409,7 +1410,10 @@ class OverlayTaskTests(unittest.TestCase):
         extensions maps its coordinate to the file's text (or with the
         entries of a name-to-text mapping), and not a zip at all when its
         coordinate is in corrupt. The task's metadata reader runs on the
-        real JDK."""
+        real JDK. A call without -Dartifact (the platform POM's goals) is
+        recorded with the POM it sees; resolve-plugins and list write one
+        surefire plugin and one JUnit engine to their output files, and
+        fail_on='goal:<goal>' fails that goal."""
         text = step('maven-dependency-overlay', 'resolve')['script']
         with tempfile.TemporaryDirectory() as directory:
             bin_dir, overlay, home, tmp = (Path(directory, n) for n in ('bin', 'overlay', 'home', 'tmp'))
@@ -1427,8 +1431,17 @@ class OverlayTaskTests(unittest.TestCase):
                 '    f.write(" ".join(sys.argv[1:]) + "\\n")\n'
                 '    f.write("cwd=%%s files=%%s\\n" %% (os.getcwd(), " ".join(sorted(os.listdir(".")))))\n'
                 'opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("-D") and "=" in a)\n'
+                'if "artifact" not in opts:\n'
+                '    goal = sys.argv[-1]\n'
+                '    with open(stub["log"], "a") as f:\n'
+                '        f.write("pom=%%s\\n" %% (open("pom.xml").read().rstrip("\\n") if os.path.exists("pom.xml") else ""))\n'
+                '    if goal.endswith(":resolve-plugins"):\n'
+                '        open(opts["outputFile"], "w").write("   org.apache.maven.plugins:maven-surefire-plugin:maven-plugin:3.5.6:runtime\\n")\n'
+                '    if goal.endswith(":list"):\n'
+                '        open(opts["outputFile"], "w").write("   org.junit.platform:junit-platform-engine:jar:1.12.2:test -- module x\\n")\n'
+                '    sys.exit(1 if stub["fail_on"] == "goal:" + goal else 0)\n'
                 'art = opts["artifact"]\n'
-                'g, a, v, p = art.split(":")\n'
+                'g, a, v, p = (art.split(":") + ["jar"])[:4]\n'
                 'd = os.path.join(opts["maven.repo.local"], *g.split("."), a, v)\n'
                 'os.makedirs(d, exist_ok=True)\n'
                 'path = os.path.join(d, "%%s-%%s.%%s" %% (a, v, p))\n'
@@ -1450,6 +1463,8 @@ class OverlayTaskTests(unittest.TestCase):
                    # A UTF-8 locale, where [A-Za-z] can match non-ASCII
                    # letters unless the script pins LC_ALL=C.
                    'LANG': 'en_US.UTF-8', 'LC_ALL': 'en_US.UTF-8'}
+            if platform_pom is not None:
+                env['PLATFORM_POM'] = platform_pom
             # mktemp -d /tmp/... in the task: the stub environment maps /tmp to TMPDIR.
             script = text.replace('mktemp -d /tmp/', 'mktemp -d "$TMPDIR"/')
             self.assertNotIn(' /tmp/', script)
@@ -1495,6 +1510,59 @@ class OverlayTaskTests(unittest.TestCase):
                                  'io.quarkus.platform:quarkus-bom:3.15.2:pom\n' % self.KEY)
         # Two artifacts and the marker.
         self.assertEqual((summary['overlayKey'], summary['artifacts'], summary['files']), (self.KEY, 2, 3))
+
+    PLATFORM_POM = ('<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version>'
+                    '<build><plugins><plugin><groupId>io.quarkus.platform</groupId><artifactId>quarkus-maven-plugin</artifactId>'
+                    '<version>3.33.5</version></plugin></plugins></build></project>\n')
+
+    def test_resolve_runs_the_fill_goals_on_a_platform_pom(self):
+        # #1499: a BOM or platform move also resolves the candidate POM with
+        # the base fill's no-tests goals, alone in its own empty directory,
+        # after the coordinates; then the marker and summary say so.
+        encoded = base64.b64encode(self.PLATFORM_POM.encode()).decode()
+        result, calls, summary, marker, overlay, directory = self.resolve(
+            'io.quarkus.platform:quarkus-bom:3.33.5:pom\nio.quarkus.platform:quarkus-maven-plugin:3.33.5:jar', platform_pom=encoded)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        goals = [c for c in calls if not c.startswith(('cwd=', 'pom='))]
+        prefix = '-B -ntp -C -s %s/settings.xml -Dmaven.repo.local=%s -Dmaven.multiModuleProjectDirectory=' % (directory, overlay)
+        dep = 'org.apache.maven.plugins:maven-dependency-plugin:3.8.1'
+        self.assertEqual(len(goals), 2 + 6, goals)
+        self.assertTrue(all(g.startswith(prefix) for g in goals[2:]), goals[2:])
+        self.assertTrue(goals[2].endswith(' %s:resolve' % dep))
+        self.assertTrue(goals[3].endswith(' %s:resolve-plugins' % dep))
+        self.assertTrue(goals[4].endswith(' %s:list' % dep))
+        self.assertTrue(goals[5].endswith(' quarkus:go-offline'))
+        self.assertTrue(goals[6].endswith(' -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.6'), goals[6])
+        self.assertTrue(goals[7].endswith(' -Dartifact=org.junit.platform:junit-platform-launcher:1.12.2'), goals[7])
+        # The project directory holds the POM alone, exactly as decoded.
+        project = [c for c in calls if c.startswith('cwd=') and '/platform.' in c]
+        self.assertEqual(len(project), 6)
+        self.assertTrue(all(c.endswith(' files=pom.xml') for c in project), project)
+        self.assertIn('pom=' + self.PLATFORM_POM.rstrip('\n'), calls)
+        self.assertEqual(marker.splitlines()[-1], 'platform-pom sha256 ' + hashlib.sha256(self.PLATFORM_POM.encode()).hexdigest())
+        self.assertIs(summary['platformPOM'], True)
+        # Without one, nothing changes.
+        result, calls, summary, marker, _, _ = self.resolve('a:b:1:jar', platform_pom='')
+        self.assertEqual((result.returncode, len(calls), summary['platformPOM']), (0, 2, False))
+        self.assertNotIn('platform-pom', marker)
+        # No Quarkus plugin: no go-offline.
+        plain = base64.b64encode(b'<project><modelVersion>4.0.0</modelVersion></project>').decode()
+        result, calls, _, _, _, _ = self.resolve('a:b:1:pom', platform_pom=plain)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.endswith('quarkus:go-offline') for c in calls))
+        # A failing goal fails the task before the marker and the result.
+        result, calls, summary, marker, _, _ = self.resolve('a:b:1:pom', platform_pom=encoded, fail_on='goal:quarkus:go-offline')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((summary, marker), (None, None))
+
+    def test_resolve_refuses_an_invalid_platform_pom_before_maven(self):
+        for value in ('<project/>', 'PHA', 'PHBy\nb2o=', 'PHA+ ', 'A' * 87388, '$(id)',
+                      base64.b64encode(b'x' * 65537).decode()):
+            result, calls, summary, marker, _, _ = self.resolve('a:b:1:pom', platform_pom=value)
+            self.assertEqual(result.returncode, 2, (value[:20], result.stderr))
+            self.assertEqual((summary, marker), (None, None))
+            # The bound on the decoded size is checked after the coordinates.
+            self.assertTrue(all('-Dartifact=a:b:1:pom' in c or c.startswith('cwd=') for c in calls), calls)
 
     def test_resolve_fails_the_task_when_maven_fails(self):
         # Maven fails on the second coordinate after resolving the first:

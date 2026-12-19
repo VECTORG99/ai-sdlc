@@ -1,6 +1,7 @@
 package podtransport
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -242,6 +243,16 @@ func TestOverlayRunAdmissionPinsTheVerifiersRun(t *testing.T) {
 			runParam(r, "artifacts")["value"] = strings.TrimSuffix(strings.Repeat("a:b:1:jar\n", 33), "\n")
 		}, true},
 		"key": {func(r map[string]any) { runParam(r, "overlay-key")["value"] = strings.Repeat("A", 64) }, true},
+		"platform POM not base64": {func(r map[string]any) {
+			runSpec(r)["params"] = append(runSpec(r)["params"].([]any), map[string]any{"name": "platform-pom", "value": "<project/>"})
+		}, true},
+		"platform POM too large": {func(r map[string]any) {
+			runSpec(r)["params"] = append(runSpec(r)["params"].([]any), map[string]any{"name": "platform-pom", "value": strings.Repeat("A", MaxPlatformPOMParam+4)})
+		}, true},
+		"platform POM twice": {func(r map[string]any) {
+			runSpec(r)["params"] = append(runSpec(r)["params"].([]any), map[string]any{"name": "platform-pom", "value": "PHA+"},
+				map[string]any{"name": "platform-pom", "value": "PHA+"})
+		}, true},
 		"other claim": {func(r map[string]any) {
 			runSpec(r)["workspaces"].([]any)[0].(map[string]any)["persistentVolumeClaim"] = map[string]any{"claimName": "deps-overlay-" + strings.Repeat("c", 64)}
 		}, true},
@@ -297,6 +308,16 @@ func TestOverlayRunAdmissionPinsTheVerifiersRun(t *testing.T) {
 		if (c.catalog && catalogVerdict != "deny") || (!c.catalog && chartVerdict != "deny") {
 			t.Errorf("%s admitted: catalog %s, chart %s", name, catalogVerdict, chartVerdict)
 		}
+	}
+	// A platform move's run (issue #1499) carries the candidate POM, up to
+	// the bound.
+	platform := overlayRequestFixture()
+	platform.PlatformPOM = base64.StdEncoding.EncodeToString(make([]byte, MaxPlatformPOMBytes))
+	if c, v := create(asPlain(t, DependencyOverlayRun(platform, "deps-overlay-"+platform.Key[:32]+"-0a1b2c")), verifierSA); c != "admit" || v != "admit" {
+		t.Fatal("the verifier's platform run is refused", c, v)
+	}
+	if len(platform.PlatformPOM) != MaxPlatformPOMParam {
+		t.Fatal("encoded bound", len(platform.PlatformPOM))
 	}
 	// The chart's settings are the installation's: a shared-storage
 	// installation admits its own class and mode only.

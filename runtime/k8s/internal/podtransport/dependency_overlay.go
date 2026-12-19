@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -47,7 +48,21 @@ type DependencyOverlayRequest struct {
 	Size         string
 	StorageClass string
 	AccessMode   string
+	// PlatformPOM is the standard base64 encoding of the candidate pom.xml
+	// whose accepted version changes move a BOM import or a platform
+	// plugin (project.OverlayNeedsPOM), or "". The resolve task then runs
+	// the base fill's resolution goals on it (issue #1499). The parameter is
+	// sent only when set, so other runs keep their shape.
+	PlatformPOM string
 }
+
+// MaxPlatformPOMBytes bounds the decoded PlatformPOM, which Valid and the
+// task check; the admission policy checks the encoded length,
+// MaxPlatformPOMParam.
+const (
+	MaxPlatformPOMBytes = 64 << 10
+	MaxPlatformPOMParam = (MaxPlatformPOMBytes + 2) / 3 * 4
+)
 
 // DependencyOverlayRunState is what the verifier reads back from a run.
 type DependencyOverlayRunState int
@@ -69,13 +84,26 @@ var (
 	overlaySize      = regexp.MustCompile(`^[1-9][0-9]{0,2}Gi$`)
 	overlayClassName = regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)?$`)
 	digest64         = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	// platformPOMParam is padded standard base64 without line breaks.
+	platformPOMParam = regexp.MustCompile(`^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$`)
 )
 
 // Valid reports whether the request has the shape the admission policy
 // admits.
 func (r DependencyOverlayRequest) Valid() bool {
 	return digest64.MatchString(r.Key) && project.ValidOverlayArtifactsParam(r.Artifacts) && overlaySize.MatchString(r.Size) &&
-		overlayClassName.MatchString(r.StorageClass) && (r.AccessMode == "ReadWriteOnce" || r.AccessMode == "ReadWriteMany")
+		overlayClassName.MatchString(r.StorageClass) && (r.AccessMode == "ReadWriteOnce" || r.AccessMode == "ReadWriteMany") &&
+		validPlatformPOM(r.PlatformPOM)
+}
+
+// validPlatformPOM reports whether p is "" or padded standard base64 of 1 to
+// MaxPlatformPOMBytes bytes.
+func validPlatformPOM(p string) bool {
+	if len(p) > MaxPlatformPOMParam || !platformPOMParam.MatchString(p) {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(p)
+	return err == nil && len(decoded) <= MaxPlatformPOMBytes
 }
 
 // DependencyOverlayRun builds the PipelineRun for a request under name, or
@@ -89,15 +117,19 @@ func DependencyOverlayRun(r DependencyOverlayRequest, name string) map[string]an
 			"podTemplate": map[string]any{"automountServiceAccountToken": true}}
 	}
 	param := func(name, value string) map[string]any { return map[string]any{"name": name, "value": value} }
+	params := []any{param("overlay-key", r.Key), param("artifacts", r.Artifacts), param("claim-size", r.Size),
+		param("storage-class", r.StorageClass), param("access-mode", r.AccessMode)}
+	if r.PlatformPOM != "" {
+		params = append(params, param("platform-pom", r.PlatformPOM))
+	}
 	return map[string]any{
 		"apiVersion": "tekton.dev/v1",
 		"kind":       "PipelineRun",
 		"metadata":   map[string]any{"name": name, "namespace": CINamespace},
 		"spec": map[string]any{
 			"pipelineRef": map[string]any{"name": DependencyOverlayPipeline},
-			"params": []any{param("overlay-key", r.Key), param("artifacts", r.Artifacts), param("claim-size", r.Size),
-				param("storage-class", r.StorageClass), param("access-mode", r.AccessMode)},
-			"timeouts": map[string]any{"pipeline": (time.Duration(DependencyOverlayRunSeconds) * time.Second).String()},
+			"params":      params,
+			"timeouts":    map[string]any{"pipeline": (time.Duration(DependencyOverlayRunSeconds) * time.Second).String()},
 			// The catalog's restricted pod security, as every catalog run
 			// sets it (fsGroup lets the non-root resolve step write the
 			// claim on any storage; on OpenShift the SCC assigns it);

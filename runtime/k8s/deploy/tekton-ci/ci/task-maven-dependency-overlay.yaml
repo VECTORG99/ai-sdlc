@@ -18,6 +18,22 @@
 # with the base cache: the base cache is a sealed volume in another namespace
 # that this task cannot read, and a duplicate release is harmless.
 #
+#
+# A BOM or platform version move (issue #1499) changes versions no
+# coordinate names: everything the BOM manages, the platform plugin's
+# closure and the Quarkus deployment artifacts. For it the verifier also
+# passes the candidate pom.xml (platform-pom), which it accepted as nothing
+# but that move: the base POM, which the base fill already resolves and
+# builds, with new release versions. After the coordinates, this script
+# runs the base fill's no-tests resolution goals on that one file, alone in
+# another empty directory: dependency:resolve, resolve-plugins and list of
+# the pinned plugin, quarkus:go-offline when it declares the Quarkus plugin,
+# and the surefire provider and JUnit launcher fetch. No lifecycle phase
+# runs and no repository file but the POM exists, so nothing is compiled
+# and no repository code runs; the plugins the POM declares as build
+# extensions and the Quarkus plugin's go-offline goal do run, as in the base
+# fill, at the releases the repository manager serves.
+#
 # Egress: the ai-sdlc.io/ci-egress: repository-manager label reaches only the
 # repository manager (network-policy.yaml, or the installer's policy for an
 # external manager), through the ai-sdlc-maven-settings ConfigMap's mirrorOf *
@@ -32,7 +48,7 @@ metadata:
     # Tekton copies Task labels to pods; network-policy.yaml selects on it.
     ai-sdlc.io/ci-egress: repository-manager
 spec:
-  description: Resolve release coordinates, and the deployment artifacts of Quarkus extensions among them, through the repository manager into a dependency overlay.
+  description: Resolve release coordinates, the deployment artifacts of Quarkus extensions among them and, for a BOM or platform version move, the candidate POM's closure, through the repository manager into a dependency overlay.
   params:
     - name: overlay-key
       type: string
@@ -43,6 +59,13 @@ spec:
         One groupId:artifactId:version:packaging per line (packaging jar or
         pom), at most 32 distinct lines joined by a newline, release versions
         only.
+    - name: platform-pom
+      type: string
+      default: ""
+      description: >-
+        Empty, or the padded standard base64 of the candidate pom.xml of a BOM
+        or platform version move (at most 64 KiB decoded), whose dependency
+        and plugin closure is resolved too.
   workspaces:
     - name: overlay
       description: The overlay's work claim; its root becomes the local repository.
@@ -137,6 +160,8 @@ spec:
           value: $(params.overlay-key)
         - name: ARTIFACTS
           value: $(params.artifacts)
+        - name: PLATFORM_POM
+          value: $(params.platform-pom)
         - name: OVERLAY
           value: $(workspaces.overlay.path)
         - name: SETTINGS
@@ -184,6 +209,14 @@ spec:
           case "$seen" in *$'\n'"$line"$'\n'*) echo 'duplicate artifact' >&2; exit 2;; esac
           seen="$seen$line"$'\n'
         done <<< "$ARTIFACTS"
+        # The platform POM: padded standard base64, at most 87384 characters
+        # (64 KiB decoded), as the admission policy checks it.
+        PLATFORM_POM="${PLATFORM_POM:-}"
+        if [ -n "$PLATFORM_POM" ]; then
+          [ "${#PLATFORM_POM}" -le 87384 ] \
+            && matches "$PLATFORM_POM" '([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?' \
+            || { echo 'invalid platform POM' >&2; exit 2; }
+        fi
         [ -f "$SETTINGS" ] || { echo 'no repository manager settings' >&2; exit 2; }
         [ -d "$OVERLAY" ] && [ -w "$OVERLAY" ] || { echo 'overlay workspace is not writable' >&2; exit 2; }
         # No project: an empty working directory, so Maven reads no POM,
@@ -197,6 +230,50 @@ spec:
         while IFS= read -r line; do
           resolve "$line"
         done <<< "$ARTIFACTS"
+        # A BOM or platform version move (#1499): the base fill's no-tests
+        # resolution goals (task-maven-dependencies.yaml) on the candidate
+        # POM, alone in its own empty directory. MAVEN_BASEDIR pins .mvn
+        # lookup to that directory, which has none.
+        pomsum=''
+        if [ -n "$PLATFORM_POM" ]; then
+          project="$(mktemp -d /tmp/platform.XXXXXX)"
+          lists="$(mktemp -d /tmp/lists.XXXXXX)"
+          printf '%s' "$PLATFORM_POM" | base64 -d > "$project/pom.xml" \
+            || { echo 'invalid platform POM' >&2; exit 2; }
+          bytes="$(wc -c < "$project/pom.xml" | tr -d ' ')"
+          [ "$bytes" -ge 1 ] && [ "$bytes" -le 65536 ] || { echo 'invalid platform POM' >&2; exit 2; }
+          pomsum="$(sha256sum "$project/pom.xml" | cut -d' ' -f1)"
+          echo "Resolving the platform POM (sha256 $pomsum)"
+          cd "$project"
+          export MAVEN_BASEDIR="$project"
+          dep="${plugin%:get}"
+          pmvn() { mvn -B -ntp -C -s "$SETTINGS" "-Dmaven.repo.local=$OVERLAY" "-Dmaven.multiModuleProjectDirectory=$project" "$@"; }
+          pmvn "$dep:resolve"
+          pmvn -DoutputFile="$lists/plugins.txt" "$dep:resolve-plugins"
+          pmvn -DoutputFile="$lists/frameworks.txt" -DincludeArtifactIds=junit-platform-engine,junit,testng "$dep:list"
+          if grep -q '<artifactId>quarkus-maven-plugin</artifactId>' pom.xml; then
+            pmvn quarkus:go-offline
+          fi
+          # The test provider surefire would fetch lazily at test time.
+          framework() { sed -n "s/^ *$1:jar:\([0-9A-Za-z.-]\{1,40\}\):.*/\1/p" "$lists/frameworks.txt" | sort -u; }
+          engines="$(framework 'org\.junit\.platform:junit-platform-engine')"
+          junit4="$(framework 'junit:junit')"
+          testng="$(framework 'org\.testng:testng')"
+          providers=""
+          if [ -n "$engines" ]; then providers="surefire-junit-platform"
+          elif [ -n "$junit4" ]; then providers="surefire-junit4 surefire-junit47"; fi
+          [ -z "$testng" ] || providers="$providers surefire-testng"
+          for version in $(sed -n 's/^ *org\.apache\.maven\.plugins:maven-\(surefire\|failsafe\)-plugin:maven-plugin:\([0-9A-Za-z.-]\{1,40\}\)\(:.*\)\{0,1\}$/\2/p' "$lists/plugins.txt" | sort -u); do
+            for provider in $providers; do
+              pmvn "$dep:get" -Dartifact=org.apache.maven.surefire:"$provider":"$version"
+            done
+          done
+          for version in $engines; do
+            pmvn "$dep:get" -Dartifact=org.junit.platform:junit-platform-launcher:"$version"
+          done
+          cd "$empty"
+          unset MAVEN_BASEDIR
+        fi
         # Quarkus extensions (#1080): the build also needs an extension's
         # deployment artifact, which no POM depends on. The Quarkus bootstrap
         # reads it from META-INF/quarkus-extension.properties in the runtime
@@ -278,9 +355,10 @@ spec:
           while IFS= read -r line; do
             [ -z "$line" ] || printf 'deployment-artifact %s\n' "$line"
           done <<< "$deployments"
+          [ -z "$pomsum" ] || printf 'platform-pom sha256 %s\n' "$pomsum"
         } > "$OVERLAY/.ai-sdlc-overlay"
         files="$(find "$OVERLAY" -type f | wc -l | tr -d ' ')"
         kib="$(du -sk "$OVERLAY" | cut -f1)"
-        printf '{"overlayKey":"%s","artifacts":%d,"deploymentArtifacts":%d,"files":%d,"kib":%d}' \
-          "$OVERLAY_KEY" "$count" "$dcount" "$files" "$kib" > "$RESULT"
+        printf '{"overlayKey":"%s","artifacts":%d,"deploymentArtifacts":%d,"platformPOM":%s,"files":%d,"kib":%d}' \
+          "$OVERLAY_KEY" "$count" "$dcount" "$([ -n "$pomsum" ] && echo true || echo false)" "$files" "$kib" > "$RESULT"
         echo "Resolved $count coordinates and $dcount deployment artifacts: $files files, $kib KiB"

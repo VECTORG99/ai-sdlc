@@ -2,6 +2,7 @@ package podtransport
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -58,7 +59,13 @@ func TestDependencyOverlayRunShape(t *testing.T) {
 		"other key": func(_ *DependencyOverlayRequest, n *string) {
 			*n = "deps-overlay-" + strings.Repeat("c", 32) + "-0a1b2c"
 		},
-		"long suffix": func(_ *DependencyOverlayRequest, n *string) { *n += "0" },
+		"long suffix":    func(_ *DependencyOverlayRequest, n *string) { *n += "0" },
+		"pom not base64": func(r *DependencyOverlayRequest, _ *string) { r.PlatformPOM = "<project/>" },
+		"pom unpadded":   func(r *DependencyOverlayRequest, _ *string) { r.PlatformPOM = "PHA" },
+		"pom line break": func(r *DependencyOverlayRequest, _ *string) { r.PlatformPOM = "PHBy\nb2o=" },
+		"pom too large": func(r *DependencyOverlayRequest, _ *string) {
+			r.PlatformPOM = base64.StdEncoding.EncodeToString(make([]byte, MaxPlatformPOMBytes+1))
+		},
 	} {
 		r, n := overlayRequestFixture(), name
 		change(&r, &n)
@@ -70,6 +77,18 @@ func TestDependencyOverlayRunShape(t *testing.T) {
 	r.AccessMode = "ReadWriteMany"
 	if DependencyOverlayRun(r, name) == nil {
 		t.Fatal("shared storage refused")
+	}
+	// A platform move (issue #1499) adds the candidate POM as a sixth
+	// parameter, and only then.
+	r = overlayRequestFixture()
+	r.PlatformPOM = base64.StdEncoding.EncodeToString(make([]byte, MaxPlatformPOMBytes))
+	run := DependencyOverlayRun(r, name)
+	if run == nil {
+		t.Fatal("platform POM at the bound refused")
+	}
+	params := run["spec"].(map[string]any)["params"].([]any)
+	if len(params) != 6 || params[5].(map[string]any)["name"] != "platform-pom" || params[5].(map[string]any)["value"] != r.PlatformPOM {
+		t.Fatalf("platform POM parameter: %v", params[5:])
 	}
 }
 
