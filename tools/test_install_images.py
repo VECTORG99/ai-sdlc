@@ -738,17 +738,18 @@ class SignatureVerificationTests(unittest.TestCase):
         import install
         lock = json.loads((Path(__file__).resolve().parent / 'install-tools.lock.json').read_text())
         entry = lock['cosign']
+        pin = entry['arches']['amd64']
         # >= 3.1.6: 3.1.3 fixed GHSA-fx35-mq7g-6g98 (verification bypass via a
         # public key in a legacy bundle) and 3.1.6 the 2026-12 verification
         # advisories (GHSA-8984-84r5-8mvx, GHSA-m887-h3mp-ww97,
         # GHSA-vv3j-mww7-7h5p, GHSA-2x42-5f92-cm4x).
         self.assertGreaterEqual(tuple(map(int, entry['version'].split('.'))), (3, 1, 6))
-        self.assertEqual(entry['url'], 'https://github.com/sigstore/cosign/releases/download/v'
+        self.assertEqual(pin['url'], 'https://github.com/sigstore/cosign/releases/download/v'
                          + entry['version'] + '/cosign-linux-amd64')
-        self.assertRegex(entry['sha256'], '^[a-f0-9]{64}$')
+        self.assertRegex(pin['sha256'], '^[a-f0-9]{64}$')
         # A single binary, not an archive: the download is the binary.
-        self.assertEqual(entry['binarySha256'], entry['sha256'])
-        self.assertNotIn('member', entry)
+        self.assertEqual(pin['binarySha256'], pin['sha256'])
+        self.assertNotIn('member', pin)
         self.assertNotIn('cosign', install.CLUSTER_TOOLS)
         with patch.object(install, 'tools', return_value={'cosign': '/cache/cosign-3.1.6'}) as fetch:
             self.assertEqual(images.pinned_cosign(), '/cache/cosign-3.1.6')
@@ -763,14 +764,15 @@ class SignatureVerificationTests(unittest.TestCase):
         # sigstore/cosign-installer requests the lock's release.
         root = Path(__file__).resolve().parents[1]
         entry = json.loads((root / 'tools/install-tools.lock.json').read_text())['cosign']
+        pin = entry['arches']['amd64']
         downloads = installers = 0
         for workflow in sorted((root / '.github/workflows').glob('*.y*ml')):
             text = workflow.read_text()
             for url in re.findall(r'https://github\.com/sigstore/cosign/releases/download/\S+', text):
-                self.assertEqual(url, entry['url'], workflow.name)
+                self.assertEqual(url, pin['url'], workflow.name)
                 downloads += 1
             for digest in re.findall(r'COSIGN_SHA256: (\S+)', text):
-                self.assertEqual(digest, entry['sha256'], workflow.name)
+                self.assertEqual(digest, pin['sha256'], workflow.name)
             self.assertEqual(text.count('COSIGN_URL: '), text.count('COSIGN_SHA256: '), workflow.name)
             for release in re.findall(r"cosign-release: '([^']+)'", text):
                 self.assertEqual(release, 'v' + entry['version'], workflow.name)
@@ -799,8 +801,9 @@ class SignatureVerificationTests(unittest.TestCase):
         self.assertIn('anchore/sbom-action', images_job)
         self.assertNotIn('docker/login-action', sign)
         self.assertIn('--password-stdin', sign)
-        # The workflow's cosign pin is the installer's pin.
-        entry = json.loads((Path(__file__).resolve().parent / 'install-tools.lock.json').read_text())['cosign']
+        # The workflow's cosign pin is the installer's amd64 pin: the sign job
+        # runs on amd64 runners.
+        entry = json.loads((Path(__file__).resolve().parent / 'install-tools.lock.json').read_text())['cosign']['arches']['amd64']
         self.assertIn('COSIGN_URL: ' + entry['url'] + '\n', sign)
         self.assertIn('COSIGN_SHA256: ' + entry['sha256'] + '\n', sign)
         self.assertIn('sha256sum -c -', sign)

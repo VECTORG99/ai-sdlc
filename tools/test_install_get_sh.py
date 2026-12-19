@@ -394,7 +394,7 @@ class ReleaseSigningTests(unittest.TestCase):
         version = re.search(r'/download/v(\d+)\.(\d+)\.(\d+)/', install_bootstrap_release.COSIGN_URL).groups()
         self.assertGreaterEqual(tuple(map(int, version)), (3, 1, 6))
         self.assertRegex(install_bootstrap_release.COSIGN_SHA256, r'^[0-9a-f]{64}$')
-        lock = json.loads((ROOT / 'tools/install-tools.lock.json').read_text())['cosign']
+        lock = json.loads((ROOT / 'tools/install-tools.lock.json').read_text())['cosign']['arches']['amd64']
         self.assertEqual((install_bootstrap_release.COSIGN_URL, install_bootstrap_release.COSIGN_SHA256),
                          (lock['url'], lock['binarySha256']))
 

@@ -244,6 +244,86 @@ class InstallerBoundaryTests(unittest.TestCase):
                     installer.tools(Path(tmp))
                 self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_tool_lock_pins_both_architectures_with_verified_shapes(self):
+        lock = json.loads((Path(__file__).with_name('install-tools.lock.json')).read_text())
+        self.assertEqual(set(lock), {'kind', 'helm', 'kubectl', 'cosign'})
+        for name, entry in lock.items():
+            with self.subTest(tool=name):
+                self.assertEqual(set(entry), {'version', 'arches'})
+                self.assertRegex(entry['version'], r'^\d+\.\d+\.\d+$')
+                self.assertEqual(set(entry['arches']), {'amd64', 'arm64'})
+                for arch, pin in entry['arches'].items():
+                    with self.subTest(tool=name, arch=arch):
+                        self.assertEqual(set(pin) - {'member'}, {'url', 'sha256', 'binarySha256'})
+                        self.assertIn('linux/' + arch if name == 'kubectl' else 'linux-' + arch, pin['url'])
+                        self.assertRegex(pin['sha256'], r'^[a-f0-9]{64}$')
+                        self.assertRegex(pin['binarySha256'], r'^[a-f0-9]{64}$')
+                        if 'member' in pin:
+                            self.assertIn(arch, pin['member'])
+                        else:
+                            # A bare binary download is its own archive hash.
+                            self.assertEqual(pin['sha256'], pin['binarySha256'])
+        self.assertIn('member', lock['helm']['arches']['amd64'])
+        self.assertIn('member', lock['helm']['arches']['arm64'])
+
+    def test_tool_cache_name_includes_the_architecture(self):
+        entry = {'version': '1.2.3'}
+        self.assertEqual(installer.tool_cache_name('kind', entry, 'amd64'), 'kind-1.2.3-amd64')
+        self.assertEqual(installer.tool_cache_name('kind', entry, 'arm64'), 'kind-1.2.3-arm64')
+
+    def corrupt_download(self, machine, system='Linux'):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(installer.platform, 'system', return_value=system), \
+                    patch.object(installer.platform, 'machine', return_value=machine), \
+                    patch.object(installer.urllib.request, 'urlopen') as request:
+                request.return_value.__enter__.return_value.read.return_value = b'corrupt'
+                try:
+                    installer.tools(Path(tmp), ('kind',))
+                except ValueError:
+                    pass
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+                return request
+
+    def test_amd64_host_selects_the_amd64_pin(self):
+        request = self.corrupt_download('x86_64')
+        self.assertIn('kind-linux-amd64', request.call_args.args[0])
+
+    def test_arm64_host_selects_the_arm64_pin(self):
+        request = self.corrupt_download('aarch64')
+        self.assertIn('kind-linux-arm64', request.call_args.args[0])
+        request = self.corrupt_download('arm64')
+        self.assertIn('kind-linux-arm64', request.call_args.args[0])
+
+    def test_unsupported_platforms_refuse_before_any_download(self):
+        for system, machine in (('Linux', 'riscv64'), ('Darwin', 'arm64'), ('Windows', 'AMD64')):
+            with self.subTest(system=system, machine=machine), tempfile.TemporaryDirectory() as tmp:
+                with patch.object(installer.platform, 'system', return_value=system), \
+                        patch.object(installer.platform, 'machine', return_value=machine), \
+                        patch.object(installer.urllib.request, 'urlopen') as request:
+                    with self.assertRaisesRegex(ValueError, 'not yet validated'):
+                        installer.tools(Path(tmp), ('kind',))
+                    request.assert_not_called()
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_a_pin_missing_the_host_architecture_fails_closed(self):
+        lock = json.loads((Path(__file__).with_name('install-tools.lock.json')).read_text())
+        for name, entry in lock.items():
+            with self.subTest(tool=name):
+                self.assertIn('arm64', entry['arches'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'root'
+            (root / 'tools').mkdir(parents=True)
+            (root / 'tools/install-tools.lock.json').write_text(json.dumps(
+                {'kind': {'version': '1.0.0', 'arches': {'amd64': {'url': 'https://example.invalid/kind',
+                                                                   'sha256': 'a' * 64, 'binarySha256': 'a' * 64}}}}))
+            with patch.object(installer, 'ROOT', root), \
+                    patch.object(installer.platform, 'system', return_value='Linux'), \
+                    patch.object(installer.platform, 'machine', return_value='aarch64'), \
+                    patch.object(installer.urllib.request, 'urlopen') as request:
+                with self.assertRaisesRegex(ValueError, 'no arm64 binary'):
+                    installer.tools(Path(tmp) / 'cache', ('kind',))
+                request.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,27 +1,64 @@
 {
   "kind": {
     "version": "0.33.0",
-    "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64",
-    "sha256": "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d",
-    "binarySha256": "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
+    "arches": {
+      "amd64": {
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64",
+        "sha256": "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d",
+        "binarySha256": "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
+      },
+      "arm64": {
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-arm64",
+        "sha256": "20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2",
+        "binarySha256": "20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2"
+      }
+    }
   },
   "helm": {
     "version": "4.3.2",
-    "url": "https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz",
-    "sha256": "d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983",
-    "member": "linux-amd64/helm",
-    "binarySha256": "876242ea89b1fc07692e179d9abdc47028979fb64b20d85448e85193c8b04931"
+    "arches": {
+      "amd64": {
+        "url": "https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz",
+        "sha256": "d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983",
+        "binarySha256": "876242ea89b1fc07692e179d9abdc47028979fb64b20d85448e85193c8b04931",
+        "member": "linux-amd64/helm"
+      },
+      "arm64": {
+        "url": "https://get.helm.sh/helm-v4.3.2-linux-arm64.tar.gz",
+        "sha256": "df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0",
+        "member": "linux-arm64/helm",
+        "binarySha256": "0a070741409d3ec702ae2732f15d2e148984fd48b9b5287b5143781f414e231f"
+      }
+    }
   },
   "kubectl": {
     "version": "1.35.8",
-    "url": "https://dl.k8s.io/release/v1.35.8/bin/linux/amd64/kubectl",
-    "sha256": "874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf",
-    "binarySha256": "874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf"
+    "arches": {
+      "amd64": {
+        "url": "https://dl.k8s.io/release/v1.35.8/bin/linux/amd64/kubectl",
+        "sha256": "874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf",
+        "binarySha256": "874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf"
+      },
+      "arm64": {
+        "url": "https://dl.k8s.io/release/v1.35.8/bin/linux/arm64/kubectl",
+        "sha256": "cc749967b62f4422260bc9c0aa7a7c55f45175ae38cb8d95767b5d2b7e04c1fd",
+        "binarySha256": "cc749967b62f4422260bc9c0aa7a7c55f45175ae38cb8d95767b5d2b7e04c1fd"
+      }
+    }
   },
   "cosign": {
     "version": "3.1.6",
-    "url": "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64",
-    "sha256": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
-    "binarySha256": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+    "arches": {
+      "amd64": {
+        "url": "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64",
+        "sha256": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
+        "binarySha256": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+      },
+      "arm64": {
+        "url": "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-arm64",
+        "sha256": "bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334",
+        "binarySha256": "bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334"
+      }
+    }
   }
 }

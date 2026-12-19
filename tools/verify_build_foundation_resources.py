@@ -41,7 +41,7 @@ def main(argv=None):
     if owner.get('cluster') != args.cluster or not UID.fullmatch(owner.get('clusterUID', '')):
         raise ValueError('Existing installation ownership required')
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    kubectl = [str(tools/'kubectl-1.35.8'), '--kubeconfig', str(state_dir/'kubeconfig'), '--context', 'kind-'+args.cluster]
+    kubectl = [str(tools/'kubectl-1.35.8-amd64'), '--kubeconfig', str(state_dir/'kubeconfig'), '--context', 'kind-'+args.cluster]
     nonce = secrets.token_hex(12)
     namespace = 'foundation-resources-'+nonce
     pv_name = namespace+'-pv'

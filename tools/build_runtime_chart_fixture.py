@@ -25,7 +25,7 @@ def verify(call, tools, root, observe, bootstrap, profile, slot, output):
     with tempfile.NamedTemporaryFile(mode='w',suffix='.json') as file:
         json.dump(values,file);file.flush()
         chart=root/'runtime/k8s/deploy/helm/ai-sdlc-k8s-runtime'
-        rendered=subprocess.run([str(tools/'helm-4.3.2'),'template','ai-sdlc',str(chart),'--namespace','ai-sdlc-runtime',
+        rendered=subprocess.run([str(tools/'helm-4.3.2-amd64'),'template','ai-sdlc',str(chart),'--namespace','ai-sdlc-runtime',
                                  '-f',str(root/'runtime/k8s/deploy/local/values.yaml'),'-f',file.name,'--show-only','templates/build.yaml'],
                                 capture_output=True,text=True,check=True,timeout=30).stdout
     # kubectl's server dry-run performs schema/admission validation and commits

@@ -153,10 +153,13 @@ class DoctorTests(unittest.TestCase):
         self.state.mkdir()
         self.cache.mkdir()
         lock = {}
+        self.arch = install.host_arch()
         for name in install.CLUSTER_TOOLS:
             data = ('fake ' + name).encode()
-            (self.cache / (name + '-1.0.0')).write_bytes(data)
-            lock[name] = {'version': '1.0.0', 'binarySha256': hashlib.sha256(data).hexdigest()}
+            (self.cache / (name + '-1.0.0-' + self.arch)).write_bytes(data)
+            pin = {'url': 'https://example.invalid/' + name, 'sha256': hashlib.sha256(data).hexdigest(),
+                   'binarySha256': hashlib.sha256(data).hexdigest()}
+            lock[name] = {'version': '1.0.0', 'arches': {'amd64': pin, 'arm64': dict(pin)}}
         self.lock = root / 'tools.lock.json'
         self.lock.write_text(json.dumps(lock))
         self.record = {'cluster': CLUSTER, 'platform': 'kind', 'provider': 'podman', 'mode': 'verification',
@@ -630,14 +633,14 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual((checks[name]['status'], checks[name]['reason']), ('warn', 'not-checked'))
 
     def test_missing_or_altered_pinned_tool_fails_and_is_never_downloaded(self):
-        (self.cache / 'kubectl-1.0.0').unlink()
+        (self.cache / ('kubectl-1.0.0-' + self.arch)).unlink()
         with patch.object(install, 'tools', side_effect=AssertionError('download')):
             report, checks = self.diagnose()
         self.assertEqual(checks['host-tools']['reason'], 'tool-missing')
         self.assertIn('./install.sh tools', checks['host-tools']['remedy'])
         self.assertEqual(checks['kind-cluster']['reason'], 'cluster-not-inspectable')
         self.assertFalse(report['healthy'])
-        (self.cache / 'kubectl-1.0.0').write_bytes(b'tampered')
+        (self.cache / ('kubectl-1.0.0-' + self.arch)).write_bytes(b'tampered')
         _, checks = self.diagnose()
         self.assertEqual(checks['host-tools']['reason'], 'tool-digest-mismatch')
 

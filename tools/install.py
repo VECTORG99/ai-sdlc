@@ -389,6 +389,27 @@ def host_prerequisites(configure=False, proc_root=Path('/proc/sys/fs/inotify')):
 # fetched only by `./install.sh tools` and the image-lock resolver.
 CLUSTER_TOOLS = ('kind', 'helm', 'kubectl')
 
+# platform.machine() names to the OCI-style architecture keys the tool lock
+# uses. linux/arm64 entries are staged for the arm64 port: the installer as a
+# whole still refuses non-amd64 hosts at module import, but the fetch logic
+# below is architecture-correct so flipping that gate is a separate change.
+HOST_ARCHES = {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}
+
+
+def host_arch(system=None, machine=None):
+    """The lock's architecture key for a Linux host, or None where no pinned
+    binaries exist."""
+    if (system or platform.system()) != 'Linux':
+        return None
+    return HOST_ARCHES.get(machine or platform.machine())
+
+
+def tool_cache_name(name, entry, arch):
+    """Cache file of one pinned tool. The architecture is part of the name so
+    a cache shared between machines never evicts the other architecture's
+    binary on every use."""
+    return name + '-' + entry['version'] + '-' + arch
+
 
 CLUSTER_NAME = re.compile(r'[a-z][a-z0-9-]{0,35}')
 
@@ -406,7 +427,8 @@ def tool_cache():
 
 
 def tools(cache, names=None):
-    if platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'amd64'):
+    arch = host_arch()
+    if arch is None:
         raise ValueError('This release supports Linux amd64. Other platforms are not yet validated.')
     lock = json.loads((ROOT / 'tools/install-tools.lock.json').read_text())
     if names is not None:
@@ -416,20 +438,23 @@ def tools(cache, names=None):
     cache.mkdir(parents=True, exist_ok=True)
     binaries = {}
     for name, entry in lock.items():
-        target = cache / (name + '-' + entry['version'])
-        if not target.exists() or digest(target.read_bytes()) != entry['binarySha256']:
+        if arch not in entry['arches']:
+            raise ValueError('The ' + name + ' pin has no ' + arch + ' binary in install-tools.lock.json')
+        pinned = entry['arches'][arch]
+        target = cache / tool_cache_name(name, entry, arch)
+        if not target.exists() or digest(target.read_bytes()) != pinned['binarySha256']:
             print('Downloading verified ' + name + ' ' + entry['version'], file=sys.stderr, flush=True)
-            with urllib.request.urlopen(entry['url'], timeout=120) as response:
+            with urllib.request.urlopen(pinned['url'], timeout=120) as response:
                 data = response.read()
-            if digest(data) != entry['sha256']:
+            if digest(data) != pinned['sha256']:
                 raise ValueError('Download integrity check failed: ' + name)
-            if entry.get('member'):
+            if pinned.get('member'):
                 with tempfile.TemporaryFile() as archive:
                     archive.write(data)
                     archive.seek(0)
                     with tarfile.open(fileobj=archive, mode='r:gz') as tar:
-                        data = tar.extractfile(entry['member']).read()
-            if digest(data) != entry['binarySha256']:
+                        data = tar.extractfile(pinned['member']).read()
+            if digest(data) != pinned['binarySha256']:
                 raise ValueError('Binary integrity check failed: ' + name)
             with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:
                 tmp.write(data)
