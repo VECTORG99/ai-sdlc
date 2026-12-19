@@ -20,19 +20,18 @@
 #
 #
 # A BOM or platform version move (issue #1499) changes versions no
-# coordinate names: everything the BOM manages, the platform plugin's
-# closure and the Quarkus deployment artifacts. For it the verifier also
-# passes the candidate pom.xml (platform-pom), which it accepted as nothing
-# but that move: the base POM, which the base fill already resolves and
-# builds, with new release versions. After the coordinates, this script
-# runs the base fill's no-tests resolution goals on that one file, alone in
-# another empty directory: dependency:resolve, resolve-plugins and list of
-# the pinned plugin, quarkus:go-offline when it declares the Quarkus plugin,
-# and the surefire provider and JUnit launcher fetch. No lifecycle phase
-# runs and no repository file but the POM exists, so nothing is compiled
-# and no repository code runs; the plugins the POM declares as build
-# extensions and the Quarkus plugin's go-offline goal do run, as in the base
-# fill, at the releases the repository manager serves.
+# coordinate names: everything the BOM manages and the Quarkus deployment
+# artifacts of the extensions it moves. For it the verifier also passes the
+# candidate POM's BOM imports and dependencies as coordinates
+# (platform-dependencies, project.PlatformDependencies), never the POM. This
+# script writes its own minimal POMs from them (BOM imports and
+# dependencies only: no build section, plugin, extension, profile, parent or
+# repository) and resolves them with the same pinned dependency plugin:
+# first the dependencies, then the deployment artifacts that their jars name
+# (read by the JDK program below, never run), then the JUnit Platform
+# launcher of the resolved engine. No code the candidate selects runs here:
+# the platform plugin release is only downloaded (dependency:get above),
+# and runs only in the offline verification sandbox.
 #
 # Egress: the ai-sdlc.io/ci-egress: repository-manager label reaches only the
 # repository manager (network-policy.yaml, or the installer's policy for an
@@ -48,7 +47,7 @@ metadata:
     # Tekton copies Task labels to pods; network-policy.yaml selects on it.
     ai-sdlc.io/ci-egress: repository-manager
 spec:
-  description: Resolve release coordinates, the deployment artifacts of Quarkus extensions among them and, for a BOM or platform version move, the candidate POM's closure, through the repository manager into a dependency overlay.
+  description: Resolve release coordinates, the deployment artifacts of Quarkus extensions among them and, for a BOM or platform version move, the candidate's dependencies under the new BOMs, through the repository manager into a dependency overlay.
   params:
     - name: overlay-key
       type: string
@@ -59,13 +58,14 @@ spec:
         One groupId:artifactId:version:packaging per line (packaging jar or
         pom), at most 32 distinct lines joined by a newline, release versions
         only.
-    - name: platform-pom
+    - name: platform-dependencies
       type: string
       default: ""
       description: >-
-        Empty, or the padded standard base64 of the candidate pom.xml of a BOM
-        or platform version move (at most 64 KiB decoded), whose dependency
-        and plugin closure is resolved too.
+        Empty, or the BOM imports and dependencies of a BOM or platform version
+        move: 1-256 lines of bom:groupId:artifactId:version or
+        dep:groupId:artifactId:type:classifier:scope:version (classifier and
+        version "-" for none), release versions only.
   workspaces:
     - name: overlay
       description: The overlay's work claim; its root becomes the local repository.
@@ -160,8 +160,8 @@ spec:
           value: $(params.overlay-key)
         - name: ARTIFACTS
           value: $(params.artifacts)
-        - name: PLATFORM_POM
-          value: $(params.platform-pom)
+        - name: PLATFORM
+          value: $(params.platform-dependencies)
         - name: OVERLAY
           value: $(workspaces.overlay.path)
         - name: SETTINGS
@@ -209,13 +209,36 @@ spec:
           case "$seen" in *$'\n'"$line"$'\n'*) echo 'duplicate artifact' >&2; exit 2;; esac
           seen="$seen$line"$'\n'
         done <<< "$ARTIFACTS"
-        # The platform POM: padded standard base64, at most 87384 characters
-        # (64 KiB decoded), as the admission policy checks it.
-        PLATFORM_POM="${PLATFORM_POM:-}"
-        if [ -n "$PLATFORM_POM" ]; then
-          [ "${#PLATFORM_POM}" -le 87384 ] \
-            && matches "$PLATFORM_POM" '([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?' \
-            || { echo 'invalid platform POM' >&2; exit 2; }
+        # The platform dependency list: project.ValidPlatformDependenciesParam's
+        # grammar, as the admission policy checks it.
+        PLATFORM="${PLATFORM:-}"
+        boms=''
+        pdeps=''
+        if [ -n "$PLATFORM" ]; then
+          case "$PLATFORM" in *"
+        ") echo 'invalid platform dependencies' >&2; exit 2;; esac
+          [ "${#PLATFORM}" -le 65536 ] || { echo 'invalid platform dependencies' >&2; exit 2; }
+          pcount=0
+          pseen=$'\n'
+          while IFS= read -r line; do
+            pcount=$((pcount + 1))
+            [ "$pcount" -le 256 ] || { echo 'too many platform dependencies' >&2; exit 2; }
+            if matches "$line" 'bom:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[0-9][0-9A-Za-z._+-]{0,63}'; then
+              boms="$boms${line#bom:}"$'\n'
+            elif matches "$line" 'dep:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[a-z][a-z0-9-]{0,31}:(-|[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}):(compile|provided|runtime|test):(-|[0-9][0-9A-Za-z._+-]{0,63})'; then
+              pdeps="$pdeps${line#dep:}"$'\n'
+            else
+              echo 'invalid platform dependency' >&2; exit 2
+            fi
+            version="${line##*:}"
+            case "${version^^}" in *SNAPSHOT*) echo 'snapshot versions are refused' >&2; exit 2;; esac
+            if printf '%s' "$version" | grep -Eq -- '-[0-9]{8}\.[0-9]{6}-[0-9]+$'; then
+              echo 'snapshot versions are refused' >&2; exit 2
+            fi
+            case "$pseen" in *$'\n'"$line"$'\n'*) echo 'duplicate platform dependency' >&2; exit 2;; esac
+            pseen="$pseen$line"$'\n'
+          done <<< "$PLATFORM"
+          [ -n "$boms" ] || { echo 'platform dependencies without a BOM' >&2; exit 2; }
         fi
         [ -f "$SETTINGS" ] || { echo 'no repository manager settings' >&2; exit 2; }
         [ -d "$OVERLAY" ] && [ -w "$OVERLAY" ] || { echo 'overlay workspace is not writable' >&2; exit 2; }
@@ -230,50 +253,6 @@ spec:
         while IFS= read -r line; do
           resolve "$line"
         done <<< "$ARTIFACTS"
-        # A BOM or platform version move (#1499): the base fill's no-tests
-        # resolution goals (task-maven-dependencies.yaml) on the candidate
-        # POM, alone in its own empty directory. MAVEN_BASEDIR pins .mvn
-        # lookup to that directory, which has none.
-        pomsum=''
-        if [ -n "$PLATFORM_POM" ]; then
-          project="$(mktemp -d /tmp/platform.XXXXXX)"
-          lists="$(mktemp -d /tmp/lists.XXXXXX)"
-          printf '%s' "$PLATFORM_POM" | base64 -d > "$project/pom.xml" \
-            || { echo 'invalid platform POM' >&2; exit 2; }
-          bytes="$(wc -c < "$project/pom.xml" | tr -d ' ')"
-          [ "$bytes" -ge 1 ] && [ "$bytes" -le 65536 ] || { echo 'invalid platform POM' >&2; exit 2; }
-          pomsum="$(sha256sum "$project/pom.xml" | cut -d' ' -f1)"
-          echo "Resolving the platform POM (sha256 $pomsum)"
-          cd "$project"
-          export MAVEN_BASEDIR="$project"
-          dep="${plugin%:get}"
-          pmvn() { mvn -B -ntp -C -s "$SETTINGS" "-Dmaven.repo.local=$OVERLAY" "-Dmaven.multiModuleProjectDirectory=$project" "$@"; }
-          pmvn "$dep:resolve"
-          pmvn -DoutputFile="$lists/plugins.txt" "$dep:resolve-plugins"
-          pmvn -DoutputFile="$lists/frameworks.txt" -DincludeArtifactIds=junit-platform-engine,junit,testng "$dep:list"
-          if grep -q '<artifactId>quarkus-maven-plugin</artifactId>' pom.xml; then
-            pmvn quarkus:go-offline
-          fi
-          # The test provider surefire would fetch lazily at test time.
-          framework() { sed -n "s/^ *$1:jar:\([0-9A-Za-z.-]\{1,40\}\):.*/\1/p" "$lists/frameworks.txt" | sort -u; }
-          engines="$(framework 'org\.junit\.platform:junit-platform-engine')"
-          junit4="$(framework 'junit:junit')"
-          testng="$(framework 'org\.testng:testng')"
-          providers=""
-          if [ -n "$engines" ]; then providers="surefire-junit-platform"
-          elif [ -n "$junit4" ]; then providers="surefire-junit4 surefire-junit47"; fi
-          [ -z "$testng" ] || providers="$providers surefire-testng"
-          for version in $(sed -n 's/^ *org\.apache\.maven\.plugins:maven-\(surefire\|failsafe\)-plugin:maven-plugin:\([0-9A-Za-z.-]\{1,40\}\)\(:.*\)\{0,1\}$/\2/p' "$lists/plugins.txt" | sort -u); do
-            for provider in $providers; do
-              pmvn "$dep:get" -Dartifact=org.apache.maven.surefire:"$provider":"$version"
-            done
-          done
-          for version in $engines; do
-            pmvn "$dep:get" -Dartifact=org.junit.platform:junit-platform-launcher:"$version"
-          done
-          cd "$empty"
-          unset MAVEN_BASEDIR
-        fi
         # Quarkus extensions (#1080): the build also needs an extension's
         # deployment artifact, which no POM depends on. The Quarkus bootstrap
         # reads it from META-INF/quarkus-extension.properties in the runtime
@@ -299,11 +278,40 @@ spec:
         import java.util.zip.ZipFile;
 
         public class QuarkusExtension {
+            // One jar: its deployment-artifact value. --all and jars: for
+            // each, "d <deployment-artifact>" and "c <entry>" for each
+            // whitespace-separated entry of conditional-dependencies.
             public static void main(String[] args) throws Exception {
-                try (ZipFile jar = new ZipFile(args[0])) {
+                boolean all = args.length > 0 && args[0].equals("--all");
+                for (int i = all ? 1 : 0; i < args.length; i++) {
+                    Properties p = read(args[i]);
+                    String value = p.getProperty("deployment-artifact", "");
+                    String conditional = p.getProperty("conditional-dependencies", "");
+                    if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+                        System.err.println("line break in extension metadata");
+                        System.exit(3);
+                    }
+                    if (!all) {
+                        System.out.println(value);
+                        continue;
+                    }
+                    if (!value.isEmpty()) {
+                        System.out.println("d " + value);
+                    }
+                    for (String entry : conditional.trim().split("\\s+")) {
+                        if (!entry.isEmpty()) {
+                            System.out.println("c " + entry);
+                        }
+                    }
+                }
+            }
+
+            static Properties read(String path) throws Exception {
+                Properties properties = new Properties();
+                try (ZipFile jar = new ZipFile(path)) {
                     ZipEntry entry = jar.getEntry("META-INF/quarkus-extension.properties");
                     if (entry == null || entry.isDirectory()) {
-                        return;
+                        return properties;
                     }
                     byte[] bytes;
                     try (InputStream in = jar.getInputStream(entry)) {
@@ -313,12 +321,8 @@ spec:
                         System.err.println("oversized extension metadata");
                         System.exit(3);
                     }
-                    Properties properties = new Properties();
                     properties.load(new ByteArrayInputStream(bytes));
-                    String value = properties.getProperty("deployment-artifact");
-                    if (value != null) {
-                        System.out.print(value);
-                    }
+                    return properties;
                 }
             }
         }
@@ -348,6 +352,118 @@ spec:
         while IFS= read -r line; do
           [ -z "$line" ] || resolve "$line"
         done <<< "$deployments"
+        # A BOM or platform version move (#1499): resolve the candidate's
+        # dependencies under the new BOMs, then the deployment artifacts their
+        # jars name, from minimal POMs this script writes itself, alone in
+        # their own empty directories (MAVEN_BASEDIR pins .mvn lookup there).
+        # Only the pinned dependency plugin runs.
+        pfound=0
+        if [ -n "$PLATFORM" ]; then
+          dep="${plugin%:get}"
+          lists="$(mktemp -d /tmp/lists.XXXXXX)"
+          # write_pom DIR DEPS: the BOM imports and DEPS
+          # (g:a:type:classifier:scope:version lines) as a pom-packaged
+          # project; every value passed the grammar above.
+          write_pom() {
+            {
+              printf '%s\n' '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>' \
+                '<groupId>ai-sdlc.overlay</groupId><artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>' \
+                '<dependencyManagement><dependencies>'
+              while IFS=: read -r g a v; do
+                [ -n "$g" ] || continue
+                printf '<dependency><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version><type>pom</type><scope>import</scope></dependency>\n' "$g" "$a" "$v"
+              done <<< "$boms"
+              printf '%s\n' '</dependencies></dependencyManagement><dependencies>'
+              while IFS=: read -r g a t c sc v; do
+                [ -n "$g" ] || continue
+                printf '<dependency><groupId>%s</groupId><artifactId>%s</artifactId><type>%s</type><scope>%s</scope>' "$g" "$a" "$t" "$sc"
+                [ "$c" = - ] || printf '<classifier>%s</classifier>' "$c"
+                [ "$v" = - ] || printf '<version>%s</version>' "$v"
+                printf '</dependency>\n'
+              done <<< "$2"
+              printf '%s\n' '</dependencies></project>'
+            } > "$1/pom.xml"
+          }
+          pmvn() {
+            (cd "$1" && shift && MAVEN_BASEDIR="$PWD" mvn -B -ntp -C -s "$SETTINGS" "-Dmaven.repo.local=$OVERLAY" "-Dmaven.multiModuleProjectDirectory=$PWD" "$@")
+          }
+          # scan LIST CONDITIONALS: read the extension metadata of the
+          # overlay jars a dependency:list names. Each deployment artifact,
+          # and with CONDITIONALS=1 each conditional dependency, that passes
+          # the release grammar is added once to next (as a dep line).
+          # A conditional dependency the bootstrap evaluates is resolved
+          # with its deployment artifact; one written in another form is
+          # skipped (missing offline, it fails the candidate: the safe side).
+          next=''
+          scan() {
+            local jars=() path kind value g rest a v line
+            while IFS= read -r path; do
+              case "$path" in "$OVERLAY"/*.jar) [ -f "$path" ] && jars+=("$path");; esac
+            done < <(sed -n 's/^ *[^ :]*:[^ :]*:[^ ]*:\(\/[^ ]*\.jar\)\( .*\)\{0,1\}$/\1/p' "$1" | sort -u)
+            [ "${#jars[@]}" -gt 0 ] || return 0
+            values="$(java -Xmx256m "$reader" --all "${jars[@]}")" \
+              || { echo 'cannot read the extension metadata of the platform dependencies' >&2; exit 1; }
+            while read -r kind value; do
+              [ -n "$value" ] || continue
+              case "$kind" in
+                d) release_coordinate "$value:jar" || { echo "invalid deployment artifact $value" >&2; exit 1; };;
+                c) [ "$2" = 1 ] || continue
+                   # g:a::jar:v is g:a:v
+                   case "$value" in *:*::jar:*) value="${value%%::jar:*}:${value##*::jar:}";; esac
+                   release_coordinate "$value:jar" 2>/dev/null || { echo "Skipping conditional dependency $value"; continue; };;
+                *) continue;;
+              esac
+              g="${value%%:*}"; rest="${value#*:}"; a="${rest%%:*}"; v="${rest#*:}"
+              line="$g:$a:jar:-:compile:$v"
+              case $'\n'"$pdeployments$next" in *$'\n'"$line"$'\n'*) continue;; esac
+              next="$next$line"$'\n'
+              pfound=$((pfound + 1))
+              [ "$pfound" -le 512 ] || { echo 'too many deployment artifacts' >&2; exit 1; }
+              echo "Platform artifact ($kind) $value:jar"
+            done <<< "$values"
+          }
+          pdeployments=''
+          round=0
+          dir="$(mktemp -d /tmp/platform.XXXXXX)"
+          write_pom "$dir" "$pdeps"
+          echo "Resolving the platform dependencies ($pcount entries)"
+          # Round 1: the candidate's dependencies, then their deployment
+          # artifacts and conditional dependencies; round 2 adds the
+          # deployment artifacts of those conditional dependencies; round 3
+          # resolves what round 2 added. Bounded: no further rounds.
+          while :; do
+            round=$((round + 1))
+            pmvn "$dir" "$dep:resolve"
+            [ "$round" -lt 3 ] || break
+            pmvn "$dir" -DoutputFile="$lists/resolved-$round.txt" -DoutputAbsoluteArtifactFilename=true "$dep:list"
+            [ "$round" != 1 ] || cp "$lists/resolved-1.txt" "$lists/resolved.txt"
+            next=''
+            scan "$lists/resolved-$round.txt" "$([ "$round" = 1 ] && echo 1 || echo 0)"
+            [ -n "$next" ] || break
+            pdeployments="$pdeployments$next"
+            dir="$(mktemp -d /tmp/platform.XXXXXX)"
+            write_pom "$dir" "$next"
+          done
+          # The Quarkus bootstrap reads a platform BOM's properties artifact,
+          # which the BOM manages as <artifactId>-quarkus-platform-properties
+          # of type properties and no dependency pulls: fetched for each BOM
+          # whose POM (resolved above, read as text) manages it, from the
+          # BOM's own validated coordinates.
+          while IFS=: read -r g a v; do
+            [ -n "$g" ] || continue
+            bompom="$OVERLAY/${g//.//}/$a/$v/$a-$v.pom"
+            if [ -f "$bompom" ] && grep -qF "<artifactId>$a-quarkus-platform-properties</artifactId>" "$bompom"; then
+              echo "Resolving the platform properties of $g:$a:$v"
+              (cd "$empty" && mvn -B -ntp -C -s "$SETTINGS" "-Dmaven.repo.local=$OVERLAY" "$plugin" \
+                "-Dartifact=$g:$a-quarkus-platform-properties:$v:properties" -Dtransitive=false)
+            fi
+          done <<< "$boms"
+          # The launcher surefire fetches at test time for the resolved
+          # JUnit Platform engine.
+          for version in $(sed -n 's/^ *org\.junit\.platform:junit-platform-engine:jar:\([0-9A-Za-z.-]\{1,40\}\):.*/\1/p' "$lists/resolved.txt" | sort -u); do
+            resolve "org.junit.platform:junit-platform-launcher:$version:jar"
+          done
+        fi
         # The marker records the key, the requested coordinates and each
         # deployment artifact added for them.
         {
@@ -355,10 +471,13 @@ spec:
           while IFS= read -r line; do
             [ -z "$line" ] || printf 'deployment-artifact %s\n' "$line"
           done <<< "$deployments"
-          [ -z "$pomsum" ] || printf 'platform-pom sha256 %s\n' "$pomsum"
+          [ -z "$PLATFORM" ] || printf 'platform-dependencies %s\n' "$pcount"
+          while IFS= read -r line; do
+            [ -z "$line" ] || printf 'platform-deployment-artifact %s\n' "$line"
+          done <<< "${pdeployments:-}"
         } > "$OVERLAY/.ai-sdlc-overlay"
         files="$(find "$OVERLAY" -type f | wc -l | tr -d ' ')"
         kib="$(du -sk "$OVERLAY" | cut -f1)"
-        printf '{"overlayKey":"%s","artifacts":%d,"deploymentArtifacts":%d,"platformPOM":%s,"files":%d,"kib":%d}' \
-          "$OVERLAY_KEY" "$count" "$dcount" "$([ -n "$pomsum" ] && echo true || echo false)" "$files" "$kib" > "$RESULT"
+        printf '{"overlayKey":"%s","artifacts":%d,"deploymentArtifacts":%d,"platformDependencies":%d,"platformDeploymentArtifacts":%d,"files":%d,"kib":%d}' \
+          "$OVERLAY_KEY" "$count" "$dcount" "${pcount:-0}" "$pfound" "$files" "$kib" > "$RESULT"
         echo "Resolved $count coordinates and $dcount deployment artifacts: $files files, $kib KiB"

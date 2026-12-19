@@ -2,7 +2,6 @@ package verificationflow
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"strconv"
 	"strings"
@@ -130,7 +129,8 @@ type overlayAPI interface {
 // coordinates come only from the dependency version changes the trees
 // computed between the base POMs and the candidate's (each one a change that
 // is nothing but a version update), never from the candidate's code. A BOM
-// or platform move also carries that candidate pom.xml (platformPOM).
+// or platform move also carries that candidate POM's dependency list
+// (platformDependencies).
 func overlayRequest(r *OverlayResolution, v project.Verification, trees repositorytests.Trees) (podtransport.DependencyOverlayRequest, bool) {
 	if r == nil || v.Dependencies == nil || v.Dependencies.OverlayPath == "" {
 		return podtransport.DependencyOverlayRequest{}, false
@@ -162,26 +162,28 @@ func overlayRequest(r *OverlayResolution, v project.Verification, trees reposito
 		return podtransport.DependencyOverlayRequest{}, false
 	}
 	request := podtransport.DependencyOverlayRequest{Key: key, Artifacts: project.OverlayArtifactsParam(artifacts),
-		Size: r.Size, StorageClass: r.StorageClass, AccessMode: r.AccessMode, PlatformPOM: platformPOM(trees.Candidate, platformPOMs)}
+		Size: r.Size, StorageClass: r.StorageClass, AccessMode: r.AccessMode, PlatformDependencies: platformDependencies(trees.Candidate, platformPOMs)}
 	return request, request.Valid()
 }
 
-// platformPOM returns the PlatformPOM parameter (issue #1499): the base64
-// candidate content of the one pom.xml whose accepted version changes move a
-// BOM import or a platform plugin (project.OverlayNeedsPOM), or "" when no
-// pom.xml or more than one does, or it is larger than
-// podtransport.MaxPlatformPOMBytes. Without it the overlay holds only the
-// coordinates, so a version only the BOM names is missing offline and the
-// candidate fails (the safe side). Verification proved the content differs
-// from the base POM only in the versions it records, so resolving it runs
-// the plugins the base fill already resolves, at those versions.
-func platformPOM(candidate workspacebundle.Bundle, paths []string) string {
+// platformDependencies returns the PlatformDependencies parameter (issue
+// #1499): the dependency list (project.PlatformDependencies) of the one
+// candidate pom.xml whose accepted version changes move a BOM import or a
+// platform plugin (project.OverlayNeedsPOM), or "" when no pom.xml or more
+// than one does, or its list cannot be built. Without it the overlay holds
+// only the coordinates, so a version only the BOM names is missing offline
+// and the candidate fails (the safe side). Only coordinates leave the
+// verifier: the overlay never reads the candidate POM, and no plugin the
+// candidate selects runs there.
+func platformDependencies(candidate workspacebundle.Bundle, paths []string) string {
 	if len(paths) != 1 {
 		return ""
 	}
 	for _, f := range candidate.Files {
-		if f.Path == paths[0] && len(f.Data) > 0 && len(f.Data) <= podtransport.MaxPlatformPOMBytes {
-			return base64.StdEncoding.EncodeToString(f.Data)
+		if f.Path == paths[0] {
+			if list, ok := project.PlatformDependencies(f.Data); ok {
+				return list
+			}
 		}
 	}
 	return ""

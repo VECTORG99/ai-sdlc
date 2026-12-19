@@ -55,7 +55,8 @@ import (
 //
 // Each BOM is recorded as a managed BOM change and each plugin as a Plugin
 // change, all with Property set, so the reviewer sees the plugin move too and
-// the overlay resolves the candidate POM (OverlayNeedsPOM).
+// the overlay resolves the candidate's dependencies under the new BOM
+// (OverlayNeedsPOM, PlatformDependencies).
 
 var (
 	// propertyReference is a whole "${name}" value.
@@ -239,10 +240,10 @@ func chainIs(chain []*pomNode, want ...string) bool {
 
 // OverlayNeedsPOM reports whether a pom.xml's accepted version changes move
 // a BOM import or a platform plugin. Their new releases change versions no
-// coordinate names (everything the BOM manages, the plugin's closure and the
-// Quarkus deployment artifacts), so the overlay resolves the candidate POM
-// itself (docs/operations/dependency-cache.md#candidate-overlays), which
-// verification proved differs from the base POM only in those versions.
+// coordinate names (everything the BOM manages and the Quarkus deployment
+// artifacts), so the overlay also resolves the candidate POM's dependency
+// list (PlatformDependencies) under the new BOM, from coordinates only
+// (docs/operations/dependency-cache.md#candidate-overlays).
 func OverlayNeedsPOM(changes []DependencyVersionChange) bool {
 	for _, c := range changes {
 		if (c.BOM || c.Plugin) && c.To != "" {

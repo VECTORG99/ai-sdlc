@@ -2,7 +2,6 @@ package verificationflow
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"os"
 	"strings"
@@ -280,9 +279,10 @@ func TestOverlayRequestCoversPropertyVersionUpdates(t *testing.T) {
 }
 
 // A platform version move (issue #1499) requests the BOM and the plugin and
-// carries the candidate POM, so the overlay resolves what the new platform
-// manages; two such POMs carry none (the safe side).
-func TestOverlayRequestCarriesThePlatformPOM(t *testing.T) {
+// carries the candidate POM's dependency list (never the POM), so the
+// overlay resolves what the new platform manages; two such POMs carry none
+// (the safe side).
+func TestOverlayRequestCarriesThePlatformDependencies(t *testing.T) {
 	v := overlayVerification()
 	pom, err := os.ReadFile("../project/testdata/otel-example-quarkus-pom.xml")
 	if err != nil {
@@ -307,17 +307,18 @@ func TestOverlayRequestCarriesThePlatformPOM(t *testing.T) {
 		return trees
 	}
 	request, ok := overlayRequest(overlayResolution(), v, build("pom.xml"))
-	if !ok || request.Artifacts != "io.quarkus.platform:quarkus-bom:3.33.5:pom\nio.quarkus.platform:quarkus-maven-plugin:3.33.5:jar" ||
-		request.PlatformPOM != base64.StdEncoding.EncodeToString(moved) {
-		t.Fatal(request.Artifacts, ok)
+	if want, _ := project.PlatformDependencies(moved); !ok || want == "" ||
+		request.Artifacts != "io.quarkus.platform:quarkus-bom:3.33.5:pom\nio.quarkus.platform:quarkus-maven-plugin:3.33.5:jar" ||
+		request.PlatformDependencies != want || !strings.HasPrefix(want, "bom:io.quarkus.platform:quarkus-bom:3.33.5\n") {
+		t.Fatal(request.Artifacts, request.PlatformDependencies, ok)
 	}
 	request, ok = overlayRequest(overlayResolution(), v, build("a/pom.xml", "b/pom.xml"))
-	if !ok || request.PlatformPOM != "" {
+	if !ok || request.PlatformDependencies != "" {
 		t.Fatal("two platform POMs carried one", ok)
 	}
 	// A literal dependency bump carries no POM.
 	request, ok = overlayRequest(overlayResolution(), v, overlayTrees(t, v, strings.Replace(overlayBasePOM, "<version>1.9</version>", "<version>1.10.0</version>", 1)))
-	if !ok || request.PlatformPOM != "" {
-		t.Fatal("literal bump carried a POM", ok)
+	if !ok || request.PlatformDependencies != "" {
+		t.Fatal("literal bump carried a dependency list", ok)
 	}
 }

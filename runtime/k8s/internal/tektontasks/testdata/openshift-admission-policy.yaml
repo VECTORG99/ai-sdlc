@@ -152,15 +152,23 @@ spec:
              !l.split(':')[2].upperAscii().contains('SNAPSHOT') && !l.matches('-[0-9]{8}[.][0-9]{6}-[0-9]+:(jar|pom)$'))))
       message: a dependency overlay run takes its key, its own key's work claim and 1-32 release coordinates
     # A BOM or platform version move (issue #1499) also passes the candidate
-    # pom.xml the verifier accepted as nothing but that move: at most once,
-    # padded standard base64 of at most 64 KiB (87384 characters), which the
-    # resolve task decodes and bounds again.
+    # POM's BOM imports and dependencies as coordinates
+    # (project.ValidPlatformDependenciesParam): at most one parameter of the
+    # name, counted over every occurrence, and every occurrence valid: 1-256
+    # lines of "bom:g:a:v" or "dep:g:a:type:classifier:scope:version",
+    # release versions only, at most 65536 characters. The resolve task
+    # writes its own POM from them; no candidate file reaches the overlay.
     - expression: >-
-        object.spec.pipelineRef.name != 'ai-sdlc-maven-dependency-overlay' ||
-        !has(object.spec.params) || !object.spec.params.exists(p, has(p.name) && p.name == 'platform-pom') ||
-        object.spec.params.exists_one(p, has(p.name) && p.name == 'platform-pom' && has(p.value) && type(p.value) == string &&
-          p.value.size() <= 87384 && p.value.matches('^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$'))
-      message: a dependency overlay run takes at most one platform POM, padded base64 of at most 64 KiB
+        object.spec.pipelineRef.name != 'ai-sdlc-maven-dependency-overlay' || !has(object.spec.params) ||
+        (object.spec.params.filter(p, has(p.name) && p.name == 'platform-dependencies').size() <= 1 &&
+         object.spec.params.all(p, !has(p.name) || p.name != 'platform-dependencies' ||
+           (has(p.value) && type(p.value) == string && p.value.size() <= 65536 &&
+            p.value.split('\n').size() <= 256 && p.value.split('\n').exists(l, l.startsWith('bom:')) &&
+            p.value.split('\n').all(l,
+              (l.matches('^bom:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[0-9][0-9A-Za-z._+-]{0,63}$') ||
+               l.matches('^dep:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}:[a-z][a-z0-9-]{0,31}:(-|[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}):(compile|provided|runtime|test):(-|[0-9][0-9A-Za-z._+-]{0,63})$')) &&
+              !l.split(':')[l.split(':').size() - 1].upperAscii().contains('SNAPSHOT') && !l.matches('-[0-9]{8}[.][0-9]{6}-[0-9]+$')))))
+      message: a dependency overlay run takes at most one platform dependency list of 1-256 bom and dep lines with release versions
     # The dependency cache pipeline (issue #1057) fills a base cache from a
     # trusted revision with the repository manager's egress and seals it
     # into the verifier namespace. Besides cluster administrators, only the

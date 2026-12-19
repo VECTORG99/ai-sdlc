@@ -369,7 +369,9 @@ namespaces.
 Each BOM is recorded as a managed `bom` change and each plugin as a change
 with `plugin` set, all with `property`. The reviewer sees
 `pom.xml io.quarkus.platform:quarkus-maven-plugin ... via property
-quarkus.version 3.32.1 -> 3.33.5`, and the overlay resolves the candidate POM
+quarkus.version 3.32.1 -> 3.33.5`, and the overlay resolves the candidate's
+dependencies under the new BOM from coordinates, without running the
+candidate's plugin
 ([candidate overlays](../operations/dependency-cache.md#candidate-overlays)).
 
 The decision summary lists every change as `dependencyVersionChanges`

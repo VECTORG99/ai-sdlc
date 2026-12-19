@@ -1401,7 +1401,7 @@ class OverlayTaskTests(unittest.TestCase):
     def vectors(self):
         return json.loads(OVERLAY_VECTORS.read_text())
 
-    def resolve(self, artifacts, key=None, fail_on=None, extensions=None, corrupt=(), platform_pom=None):
+    def resolve(self, artifacts, key=None, fail_on=None, extensions=None, corrupt=(), platform=None):
         """Run the resolve step with a recording mvn stub; return the result
         and the recorded invocations (argv, working directory listing).
 
@@ -1410,10 +1410,12 @@ class OverlayTaskTests(unittest.TestCase):
         extensions maps its coordinate to the file's text (or with the
         entries of a name-to-text mapping), and not a zip at all when its
         coordinate is in corrupt. The task's metadata reader runs on the
-        real JDK. A call without -Dartifact (the platform POM's goals) is
-        recorded with the POM it sees; resolve-plugins and list write one
-        surefire plugin and one JUnit engine to their output files, and
-        fail_on='goal:<goal>' fails that goal."""
+        real JDK. A call without -Dartifact (the platform goals) is recorded
+        with the POM it sees; list writes an extension jar (quarkus-arc,
+        naming its deployment artifact) and a JUnit engine jar into the
+        local repository and lists them with their paths; a requested BOM
+        POM manages its platform properties; fail_on='goal:<goal>' fails
+        that goal."""
         text = step('maven-dependency-overlay', 'resolve')['script']
         with tempfile.TemporaryDirectory() as directory:
             bin_dir, overlay, home, tmp = (Path(directory, n) for n in ('bin', 'overlay', 'home', 'tmp'))
@@ -1434,18 +1436,30 @@ class OverlayTaskTests(unittest.TestCase):
                 'if "artifact" not in opts:\n'
                 '    goal = sys.argv[-1]\n'
                 '    with open(stub["log"], "a") as f:\n'
-                '        f.write("pom=%%s\\n" %% (open("pom.xml").read().rstrip("\\n") if os.path.exists("pom.xml") else ""))\n'
-                '    if goal.endswith(":resolve-plugins"):\n'
-                '        open(opts["outputFile"], "w").write("   org.apache.maven.plugins:maven-surefire-plugin:maven-plugin:3.5.6:runtime\\n")\n'
+                '        f.write("pom=%%s\\n" %% (open("pom.xml").read().replace("\\n", "") if os.path.exists("pom.xml") else ""))\n'
                 '    if goal.endswith(":list"):\n'
-                '        open(opts["outputFile"], "w").write("   org.junit.platform:junit-platform-engine:jar:1.12.2:test -- module x\\n")\n'
+                '        repo = opts["maven.repo.local"]\n'
+                '        arc = os.path.join(repo, "io/quarkus/quarkus-arc/3.33.5/quarkus-arc-3.33.5.jar")\n'
+                '        engine = os.path.join(repo, "org/junit/platform/junit-platform-engine/1.12.2/junit-platform-engine-1.12.2.jar")\n'
+                '        for path, props in ((arc, "deployment-artifact=io.quarkus\\\\:quarkus-arc-deployment\\\\:3.33.5\\n"\n'
+                '                "conditional-dependencies=io.quarkus\\\\:quarkus-flyway-mysql\\\\:3.33.5 io.quarkus\\\\:x\\\\:\\\\:jar\\\\:3.33.5 bad${x}\\n"), (engine, None)):\n'
+                '            os.makedirs(os.path.dirname(path), exist_ok=True)\n'
+                '            with zipfile.ZipFile(path, "w") as z:\n'
+                '                z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\\n")\n'
+                '                if props:\n'
+                '                    z.writestr("META-INF/quarkus-extension.properties", props)\n'
+                '        open(opts["outputFile"], "w").write("The following files have been resolved:\\n"\n'
+                '            "   io.quarkus:quarkus-arc:jar:3.33.5:compile:%%s -- module io.quarkus.arc\\n"\n'
+                '            "   org.junit.platform:junit-platform-engine:jar:1.12.2:test:%%s\\n" %% (arc, engine))\n'
                 '    sys.exit(1 if stub["fail_on"] == "goal:" + goal else 0)\n'
                 'art = opts["artifact"]\n'
                 'g, a, v, p = (art.split(":") + ["jar"])[:4]\n'
                 'd = os.path.join(opts["maven.repo.local"], *g.split("."), a, v)\n'
                 'os.makedirs(d, exist_ok=True)\n'
                 'path = os.path.join(d, "%%s-%%s.%%s" %% (a, v, p))\n'
-                'if p != "jar" or art in stub["corrupt"]:\n'
+                'if p == "pom":\n'
+                '    open(path, "w").write("<project><artifactId>%%s-quarkus-platform-properties</artifactId></project>" %% a)\n'
+                'elif p != "jar" or art in stub["corrupt"]:\n'
                 '    open(path, "w").write("not a zip")\n'
                 'else:\n'
                 '    with zipfile.ZipFile(path, "w") as z:\n'
@@ -1463,8 +1477,8 @@ class OverlayTaskTests(unittest.TestCase):
                    # A UTF-8 locale, where [A-Za-z] can match non-ASCII
                    # letters unless the script pins LC_ALL=C.
                    'LANG': 'en_US.UTF-8', 'LC_ALL': 'en_US.UTF-8'}
-            if platform_pom is not None:
-                env['PLATFORM_POM'] = platform_pom
+            if platform is not None:
+                env['PLATFORM'] = platform
             # mktemp -d /tmp/... in the task: the stub environment maps /tmp to TMPDIR.
             script = text.replace('mktemp -d /tmp/', 'mktemp -d "$TMPDIR"/')
             self.assertNotIn(' /tmp/', script)
@@ -1511,58 +1525,72 @@ class OverlayTaskTests(unittest.TestCase):
         # Two artifacts and the marker.
         self.assertEqual((summary['overlayKey'], summary['artifacts'], summary['files']), (self.KEY, 2, 3))
 
-    PLATFORM_POM = ('<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version>'
-                    '<build><plugins><plugin><groupId>io.quarkus.platform</groupId><artifactId>quarkus-maven-plugin</artifactId>'
-                    '<version>3.33.5</version></plugin></plugins></build></project>\n')
+    PLATFORM = ('bom:io.quarkus.platform:quarkus-bom:3.33.5\ndep:io.quarkus:quarkus-arc:jar:-:compile:-\n'
+                'dep:org.assertj:assertj-core:jar:-:test:3.27.7\ndep:g:t:test-jar:tests:test:-')
 
-    def test_resolve_runs_the_fill_goals_on_a_platform_pom(self):
-        # #1499: a BOM or platform move also resolves the candidate POM with
-        # the base fill's no-tests goals, alone in its own empty directory,
-        # after the coordinates; then the marker and summary say so.
-        encoded = base64.b64encode(self.PLATFORM_POM.encode()).decode()
+    def test_resolve_runs_only_the_pinned_plugin_on_generated_platform_poms(self):
+        # #1499: a BOM or platform move resolves the candidate's dependencies
+        # under the new BOM, then the deployment artifacts their jars name,
+        # from POMs the task writes itself, with the pinned dependency plugin
+        # only. The candidate's plugin is downloaded, never run.
+        self.require_java()
         result, calls, summary, marker, overlay, directory = self.resolve(
-            'io.quarkus.platform:quarkus-bom:3.33.5:pom\nio.quarkus.platform:quarkus-maven-plugin:3.33.5:jar', platform_pom=encoded)
+            'io.quarkus.platform:quarkus-bom:3.33.5:pom\nio.quarkus.platform:quarkus-maven-plugin:3.33.5:jar', platform=self.PLATFORM)
         self.assertEqual(result.returncode, 0, result.stderr)
         goals = [c for c in calls if not c.startswith(('cwd=', 'pom='))]
-        prefix = '-B -ntp -C -s %s/settings.xml -Dmaven.repo.local=%s -Dmaven.multiModuleProjectDirectory=' % (directory, overlay)
         dep = 'org.apache.maven.plugins:maven-dependency-plugin:3.8.1'
-        self.assertEqual(len(goals), 2 + 6, goals)
-        self.assertTrue(all(g.startswith(prefix) for g in goals[2:]), goals[2:])
-        self.assertTrue(goals[2].endswith(' %s:resolve' % dep))
-        self.assertTrue(goals[3].endswith(' %s:resolve-plugins' % dep))
-        self.assertTrue(goals[4].endswith(' %s:list' % dep))
-        self.assertTrue(goals[5].endswith(' quarkus:go-offline'))
-        self.assertTrue(goals[6].endswith(' -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.6'), goals[6])
-        self.assertTrue(goals[7].endswith(' -Dartifact=org.junit.platform:junit-platform-launcher:1.12.2'), goals[7])
-        # The project directory holds the POM alone, exactly as decoded.
-        project = [c for c in calls if c.startswith('cwd=') and '/platform.' in c]
-        self.assertEqual(len(project), 6)
-        self.assertTrue(all(c.endswith(' files=pom.xml') for c in project), project)
-        self.assertIn('pom=' + self.PLATFORM_POM.rstrip('\n'), calls)
-        self.assertEqual(marker.splitlines()[-1], 'platform-pom sha256 ' + hashlib.sha256(self.PLATFORM_POM.encode()).hexdigest())
-        self.assertIs(summary['platformPOM'], True)
-        # Without one, nothing changes.
-        result, calls, summary, marker, _, _ = self.resolve('a:b:1:jar', platform_pom='')
-        self.assertEqual((result.returncode, len(calls), summary['platformPOM']), (0, 2, False))
-        self.assertNotIn('platform-pom', marker)
-        # No Quarkus plugin: no go-offline.
-        plain = base64.b64encode(b'<project><modelVersion>4.0.0</modelVersion></project>').decode()
-        result, calls, _, _, _, _ = self.resolve('a:b:1:pom', platform_pom=plain)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any(c.endswith('quarkus:go-offline') for c in calls))
+        # Every Maven call runs the pinned plugin; nothing else (no quarkus:
+        # goal, no lifecycle phase).
+        for g in goals:
+            goal = [a for a in g.split() if not a.startswith(('-', '/'))]
+            self.assertEqual(len(goal), 1, g)
+            self.assertTrue(goal[0].startswith(dep + ':'), g)
+        self.assertEqual([g.split()[-1] if 'artifact' not in g else g.split('-Dartifact=')[1].split()[0] for g in goals], [
+            'io.quarkus.platform:quarkus-bom:3.33.5:pom', 'io.quarkus.platform:quarkus-maven-plugin:3.33.5:jar',
+            dep + ':resolve', dep + ':list', dep + ':resolve', dep + ':list',
+            'io.quarkus.platform:quarkus-bom-quarkus-platform-properties:3.33.5:properties',
+            'org.junit.platform:junit-platform-launcher:1.12.2:jar'])
+        poms = [c[4:] for c in calls if c.startswith('pom=') and c != 'pom=']
+        self.assertEqual(len(poms), 4)
+        first, second = poms[0], poms[2]
+        for pom in (first, second):
+            self.assertIn('<dependency><groupId>io.quarkus.platform</groupId><artifactId>quarkus-bom</artifactId><version>3.33.5</version>'
+                          '<type>pom</type><scope>import</scope></dependency>', pom)
+            for forbidden in ('<build', '<plugin', '<extension', '<profile', '<parent', '<repositor', 'quarkus-maven-plugin'):
+                self.assertNotIn(forbidden, pom)
+        self.assertIn('<dependency><groupId>io.quarkus</groupId><artifactId>quarkus-arc</artifactId><type>jar</type><scope>compile</scope></dependency>', first)
+        self.assertIn('<artifactId>assertj-core</artifactId><type>jar</type><scope>test</scope><version>3.27.7</version>', first)
+        self.assertIn('<artifactId>t</artifactId><type>test-jar</type><scope>test</scope><classifier>tests</classifier>', first)
+        self.assertIn('<artifactId>quarkus-arc-deployment</artifactId><type>jar</type><scope>compile</scope><version>3.33.5</version>', second)
+        # Conditional dependencies in either form; a malformed one is skipped.
+        self.assertIn('<artifactId>quarkus-flyway-mysql</artifactId><type>jar</type><scope>compile</scope><version>3.33.5</version>', second)
+        self.assertIn('<artifactId>x</artifactId><type>jar</type><scope>compile</scope><version>3.33.5</version>', second)
+        self.assertNotIn('bad', second)
+        self.assertIn('Skipping conditional dependency bad${x}', result.stdout)
+        # Each generated POM is alone in its directory.
+        self.assertTrue(all(c.endswith(' files=pom.xml') for c in calls if c.startswith('cwd=') and '/platform.' in c))
+        self.assertEqual(marker.splitlines()[3:], ['platform-dependencies 4',
+                                                   'platform-deployment-artifact io.quarkus:quarkus-arc-deployment:jar:-:compile:3.33.5',
+                                                   'platform-deployment-artifact io.quarkus:quarkus-flyway-mysql:jar:-:compile:3.33.5',
+                                                   'platform-deployment-artifact io.quarkus:x:jar:-:compile:3.33.5'])
+        self.assertEqual((summary['platformDependencies'], summary['platformDeploymentArtifacts']), (4, 3))
+        # Without a list nothing changes.
+        result, calls, summary, marker, _, _ = self.resolve('a:b:1:jar', platform='')
+        self.assertEqual((result.returncode, len(calls), summary['platformDependencies']), (0, 2, 0))
+        self.assertNotIn('platform-', marker)
         # A failing goal fails the task before the marker and the result.
-        result, calls, summary, marker, _, _ = self.resolve('a:b:1:pom', platform_pom=encoded, fail_on='goal:quarkus:go-offline')
+        result, calls, summary, marker, _, _ = self.resolve('a:b:1:pom', platform=self.PLATFORM, fail_on='goal:%s:resolve' % dep)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((summary, marker), (None, None))
 
-    def test_resolve_refuses_an_invalid_platform_pom_before_maven(self):
-        for value in ('<project/>', 'PHA', 'PHBy\nb2o=', 'PHA+ ', 'A' * 87388, '$(id)',
-                      base64.b64encode(b'x' * 65537).decode()):
-            result, calls, summary, marker, _, _ = self.resolve('a:b:1:pom', platform_pom=value)
-            self.assertEqual(result.returncode, 2, (value[:20], result.stderr))
-            self.assertEqual((summary, marker), (None, None))
-            # The bound on the decoded size is checked after the coordinates.
-            self.assertTrue(all('-Dartifact=a:b:1:pom' in c or c.startswith('cwd=') for c in calls), calls)
+    def test_resolve_refuses_an_invalid_platform_list_before_maven(self):
+        for value in ('<project/>', 'dep:g:b:jar:-:compile:-', 'bom:g:a:1\nbom:g:a:1', 'bom:g:a:1\n', 'bom:g:a:1-SNAPSHOT',
+                      'bom:g:a:1\ndep:g:b:jar:-:system:-', 'bom:g:a:1\nplugin:g:p:1', 'bom:g:a:${v}', 'bom:g:a:1 -Dx=y',
+                      'bom:g:a:1\ndep:g:b:jar:-:compile:1.0-20240101.123456-7', 'bom:g\u00e9:a:1',
+                      'bom:g:a:1' + '\ndep:g:b:jar:-:compile:-' * 256, 'bom:g:a:' + '1' * 64 + '\n' + 'x' * 65536):
+            result, calls, summary, marker, _, _ = self.resolve('a:b:1:pom', platform=value)
+            self.assertEqual(result.returncode, 2, (value[:40], result.stderr))
+            self.assertEqual((calls, summary, marker), ([], None, None), value[:40])
 
     def test_resolve_fails_the_task_when_maven_fails(self):
         # Maven fails on the second coordinate after resolving the first:

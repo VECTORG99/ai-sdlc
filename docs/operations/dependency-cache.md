@@ -917,7 +917,7 @@ literal release, and nothing else in the POM changes. For this shape only, a
 `.version` name in a plugin parameter namespace (`quarkus.`, `kotlin.`,
 `jacoco.`, ...) qualifies; Maven's own namespaces never do. The plugin is
 recorded with the BOM, so the reviewer sees both, and the overlay resolves
-the candidate POM (step 4 below). Moving only the BOM import's `<version>`
+the candidate's dependencies under the new BOM (step 4 below). Moving only the BOM import's `<version>`
 to a literal is still accepted, but it leaves the plugin on the old platform
 and a Quarkus build fails, so upgrade the property. The grammar is in
 [platform version moves](../architecture/generic-inner-loop.md#platform-version-moves).
@@ -1063,9 +1063,14 @@ verifier (ai-sdlc-runtime)            ai-sdlc-ci                                
    (the verifier bounds those to 32 changes).
    When exactly one changed `pom.xml` moves a BOM import or a platform
    plugin (`project.OverlayNeedsPOM`), the request also carries that
-   candidate file, base64-encoded, as `platform-pom` (at most 64 KiB
-   decoded; larger, or two such POMs, carry none and the overlay holds only
-   the coordinates).
+   candidate POM's BOM imports and project dependencies as coordinates,
+   `platform-dependencies` (`project.PlatformDependencies`): one
+   `bom:g:a:version` or `dep:g:a:type:classifier:scope:version` line each
+   (classifier and version `-` for none), every value literal or a
+   once-defined literal property, release versions only, 1-256 lines, at
+   most 64 KiB. The POM itself never leaves the verifier. Two such POMs, a
+   system scope, an unresolved property or a snapshot carry no list, and the
+   overlay holds only the coordinates (the safe side).
 2. **Request.** When the overlay claim for the candidate's key is not sealed
    yet, the verifier, under current authority (the verification fence),
    creates one PipelineRun `deps-overlay-<first 32 digits of the key>-<6 random
@@ -1151,30 +1156,42 @@ verifier (ai-sdlc-runtime)            ai-sdlc-ci                                
 
    **BOM and platform moves** ([#1499](https://github.com/os-santiago/ai-sdlc/issues/1499)).
    A new BOM release moves versions no coordinate names: every dependency it
-   manages, the platform plugin's closure and the Quarkus deployment
-   artifacts. With `platform-pom`, after the coordinates, the step decodes
-   the candidate POM (padded base64, at most 64 KiB, checked before any
-   Maven call), writes it alone into another empty directory and runs there,
-   with the same settings, local repository and `-C`, the base fill's
-   `no-tests` resolution goals (`task-maven-dependencies.yaml`):
-   `dependency:resolve`, `dependency:resolve-plugins` and `dependency:list`
-   of the pinned plugin, `quarkus:go-offline` when the POM declares
-   `quarkus-maven-plugin`, and the surefire provider and JUnit Platform
-   launcher fetch. The marker records `platform-pom sha256 <digest>` and the
-   summary `platformPOM: true`. No lifecycle phase runs and no repository
-   file but the POM exists, so nothing is compiled and no repository code
-   runs. The plugins the POM declares as build extensions, and the Quarkus
-   plugin's `go-offline` goal, do run, as in the base fill, at the releases
-   the repository manager serves. Verification accepted the file as the base
-   POM (which the base fill resolves and builds) with nothing but new release
-   versions, so it declares no plugin, repository or extension the base POM
-   does not. The overlay holds the whole closure of the candidate POM, not a
-   difference with the base cache. Maven arguments of the manifest's command
-   (such as `-P` profiles) and the root `.mvn` are not applied: a profile
-   that adds dependencies is not resolved, and its artifacts, missing
-   offline, fail the candidate. A module whose parent POM is in the tree
-   cannot be resolved alone: the step fails and the candidate runs without
-   an overlay. Both fail on the safe side.
+   manages and the deployment artifacts of the extensions it moves. With
+   `platform-dependencies`, after the coordinates (the platform plugin
+   release among them is only downloaded), the step checks the list against
+   the grammar before any Maven call. It then writes its own minimal POMs,
+   each alone in a new empty directory: a `pom`-packaged project with the
+   BOM imports and dependencies only (no build section, plugin, extension,
+   profile, parent or repository). It runs only the pinned
+   `maven-dependency-plugin` on them:
+
+   - `dependency:resolve` and `dependency:list` of the candidate's
+     dependencies under the new BOMs;
+   - the JDK program above reads, from every resolved jar, the
+     `deployment-artifact` and `conditional-dependencies` of its
+     `META-INF/quarkus-extension.properties`. Values must pass the release
+     grammar (a conditional dependency written in another form is skipped);
+   - `dependency:resolve` of those deployment artifacts and conditional
+     dependencies under the same BOMs, then once more for the deployment
+     artifacts of the conditional dependencies (at most three rounds, 512
+     artifacts);
+   - `dependency:get` of each BOM's `<artifactId>-quarkus-platform-properties`
+     (type `properties`) when the BOM's POM manages it, which the Quarkus
+     bootstrap reads;
+   - `dependency:get` of the JUnit Platform launcher for the resolved engine,
+     which surefire fetches at test time.
+
+   The marker records `platform-dependencies <count>` and each
+   `platform-deployment-artifact`, and the summary counts both. No code the
+   candidate selects runs in this networked step: the candidate's POM, build
+   extensions and plugin goals (`quarkus:go-offline` included) never run
+   here, only in the offline verification sandbox. Residuals, all on the safe
+   side (a missing artifact fails the candidate offline): non-import
+   `dependencyManagement` versions, exclusions and profiles are not carried;
+   the manifest's Maven arguments and `.mvn` are not applied; conditional
+   dependencies of conditional dependencies are not followed; artifacts that
+   only the platform plugin's own execution would discover are not fetched.
+
 5. **seal** (as the sealer) checks the work claim (bound, its key,
    `resolving`) and its volume (bound to that claim's UID, no
    `ReadWriteOncePod`). It moves the volume's claim reference to
@@ -1254,11 +1271,13 @@ verifier (ai-sdlc-runtime)            ai-sdlc-ci                                
   - The catalog's `ai-sdlc-ci-pipelineruns` checks, for everyone: only
     cluster administrators and the verifier may run the overlay pipeline; the
     key, its own work claim and 1-32 release coordinates (the grammar of
-    `project.ValidOverlayArtifactsParam`); at most one `platform-pom` of
-    padded base64 up to 87384 characters; the sealer account only on its
+    `project.ValidOverlayArtifactsParam`); at most one
+    `platform-dependencies`, counted over every occurrence, each occurrence
+    valid (the grammar of `project.ValidPlatformDependenciesParam`); the
+    sealer account only on its
     prepare and seal tasks. The chart's
     `ai-sdlc-verifier-dependency-overlay-runs` admits the verifier's runs with
-    exactly the five parameters, or six with `platform-pom`.
+    exactly the five parameters, or six with `platform-dependencies`.
 - **Network.** With the in-cluster manager, resolve reaches only the manager
   pods on TCP 8081 (the catalog's `ai-sdlc-ci-repository-manager` policy),
   with no DNS. With `--repository-manager-url`, the installer's
@@ -1274,16 +1293,16 @@ verifier (ai-sdlc-runtime)            ai-sdlc-ci                                
   version changes the verifier itself computed between the base and the
   candidate POMs, each of which is only a version update, and are checked
   three times (verifier, admission, task). A candidate cannot name a
-  repository, a plugin, a file or an option. The platform POM of a BOM or
-  platform move is the candidate file the verifier accepted as only a version
-  update, so the Maven model it gives is the base POM's with new release
-  versions; admission and the task check its form and bound (they cannot
-  parse it), and only the verifier and cluster administrators can pass one.
+  repository, a plugin, a file or an option. The dependency list of a BOM or
+  platform move holds coordinates only, checked by the verifier, admission
+  and the task with the same grammar; the task writes the POMs it resolves
+  itself, so nothing of the candidate's build runs online.
 - **Read-only use.** The candidate run attaches the sealed claim read-only
   and mounts it read-only; baseline and cross runs never see it. Nothing in
   `ai-sdlc-verifiers` can write a sealed volume.
-- **Limits.** A BOM update resolves the candidate POM's closure (the
-  platform POM above) only when one changed POM moves a BOM; otherwise it
+- **Limits.** A BOM update resolves the candidate's dependencies under the
+  new BOM (the dependency list above) only when one changed POM moves a BOM
+  and its list can be built; otherwise it
   resolves the BOM's POM, not every version it manages, and a managed
   version that moved and is missing from the base cache fails the candidate
   offline. For a literal dependency update, a `dependencyManagement` version
