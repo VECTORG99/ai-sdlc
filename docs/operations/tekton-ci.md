@@ -210,9 +210,13 @@ the runtime base pinned by digest, labelled
 `org.opencontainers.image.source`. It pushes `<module>:<commit>`, reads the
 tag and the revision label back, and returns
 `image=registry.ai-sdlc-delivery.svc.cluster.local:5000/<module>@sha256:...`.
-Parameters: `repository`, `revision`, `module` (one lowercase segment, also
-the image name), `base-image` (a delivery registry image pinned by digest)
-and `registry-address` (the registry Service cluster IP and port). No container
+Parameters: `repository`, `revision`, `module` (one lowercase segment, the
+image name), `path` (the module directory `maven-build-test` builds and the
+append task reads: `"."` for a root module or a relative directory without
+dot segments that no symbolic link leaves; equal to `module` for a module
+directory named like its image), `base-image` (a delivery registry image
+pinned by digest) and `registry-address` (the registry Service cluster IP and
+port). No container
 engine runs: buildah and kaniko need privileges that restricted Pod Security
 refuses, and `Dockerfile.jvm` installs packages. The base comes from the
 production Ansible role. Only cluster administrators and the
@@ -227,6 +231,18 @@ python3 tools/tekton_ci_run.py maven-image --cluster ai-sdlc-quarkus \
   --project runtime/k8s/deploy/tekton-ci/projects/quarkus-super-heroes.json --module rest-villains \
   --base-image registry.ai-sdlc-delivery.svc.cluster.local:5000/superheroes-jvm-base@sha256:<digest> \
   --registry-address 10.96.200.50:5000 --wait 1800   # --revision defaults to the base-branch head
+```
+
+`--module` names the catalog module, which is its directory; `--image` names
+the image (default: the module). A single-module repository, whose catalog
+module is the root `"."`, needs it:
+
+```bash
+python3 tools/tekton_ci_run.py maven-image --cluster ai-sdlc-quarkus \
+  --project runtime/k8s/deploy/tekton-ci/projects/otel-example-quarkus.json --module . \
+  --image otel-example-quarkus \
+  --base-image registry.ai-sdlc-delivery.svc.cluster.local:5000/superheroes-jvm-base@sha256:<digest> \
+  --registry-address 10.96.200.50:5000 --wait 1800
 ```
 
 Measured 2026-12-02 on the quarkus cluster: rest-villains and rest-heroes at
@@ -733,6 +749,11 @@ Logs: `kubectl -n ai-sdlc-ci logs <pipelinerun>-build-test-pod -c step-maven`.
 | rest-fights | pending | mongodb, kafka | Needs MongoDB and Kafka sidecars. |
 | grpc-locations | pending | mariadb | Needs a MariaDB sidecar. |
 | ui-super-heroes | pending | none | Quinoa downloads Node.js/npm; tests need a browser. |
+
+`projects/otel-example-quarkus.json` catalogs `os-santiago/otel-example-quarkus`,
+a single-module repository: its one module is the root, `.` (`supported`,
+services `none`; H2 in memory and the OpenTelemetry SDK disabled in tests),
+reviewed from the repository files and not yet run on a cluster.
 
 Both supported modules set `"browser": true` and use `-Dtest=!*IT`, so
 Surefire runs every unit test including `UIResourceTests`, and Failsafe its

@@ -23,6 +23,7 @@ import tekton_ci_install as tekton
 import tekton_ci_run as runner
 
 PROJECT = tekton.DESIRED / 'projects/quarkus-super-heroes.json'
+PROJECTS_DIR = tekton.DESIRED / 'projects'
 SHA = 'ae00455c01a7a50d89ae8f1db99483abd27abe25'
 FETCH_TASKS = {'source-checkout', 'maven-dependencies', 'npm-lock-update', 'dependency-audit'}
 OVERLAY_PIPELINE = 'ai-sdlc-maven-dependency-overlay'
@@ -2496,14 +2497,17 @@ class ImageTaskTests(unittest.TestCase):
         work = Path(directory, 'work')
         work.mkdir(exist_ok=True)
         env = {'HOME': directory, 'SOURCE': directory + '/source', 'REPOSITORY': 'os-santiago/quarkus-super-heroes',
-               'REVISION': SHA, 'MODULE': 'rest-villains', 'BASE_IMAGE': self.BASE, 'REGISTRY_ADDRESS': '10.96.200.50:5000',
-               'BUILD_SUMMARY': self.OK_SUMMARY}
+               'REVISION': SHA, 'MODULE': 'rest-villains', 'MODULE_PATH': 'rest-villains', 'BASE_IMAGE': self.BASE,
+               'REGISTRY_ADDRESS': '10.96.200.50:5000', 'BUILD_SUMMARY': self.OK_SUMMARY}
         env.update(change)
         text = step('oci-image-append', 'layer')['script'].replace('/work/', str(work) + '/')
         return execute(text, env)
 
     def test_layer_refuses_unsafe_inputs_before_reading_the_workspace(self):
         cases = [dict(MODULE='Rest-Villains'), dict(MODULE='rest/villains'), dict(MODULE='../x'), dict(MODULE='a\nb'),
+                 dict(MODULE='.'), dict(MODULE_PATH='..'), dict(MODULE_PATH='../x'), dict(MODULE_PATH='a/../b'),
+                 dict(MODULE_PATH='./a'), dict(MODULE_PATH='/srv'), dict(MODULE_PATH=''), dict(MODULE_PATH='a\nb'),
+                 dict(MODULE_PATH='a//b'),
                  dict(REVISION='main'), dict(REVISION=SHA.upper()), dict(REPOSITORY='x'), dict(REPOSITORY='a/b;id'),
                  dict(BASE_IMAGE='docker.io/library/x@sha256:' + 'b' * 64),
                  dict(BASE_IMAGE=runner.DELIVERY_REGISTRY + '/base:latest'),
@@ -2539,6 +2543,30 @@ class ImageTaskTests(unittest.TestCase):
             result = self.layer(directory)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('quarkus-run.jar is missing', result.stderr)
+
+    def test_layer_packages_a_root_or_nested_module_directory_under_the_module_name(self):
+        import tarfile
+        for path in ('.', 'services/api'):
+            with tempfile.TemporaryDirectory() as directory:
+                self.app(directory, module=path)
+                result = self.layer(directory, MODULE='otel-example-quarkus', MODULE_PATH=path)
+                self.assertEqual(result.returncode, 0, (path, result.stderr))
+                with tarfile.open(Path(directory, 'work/layer.tar')) as archive:
+                    self.assertIn('deployments/quarkus-run.jar', archive.getnames())
+                self.assertIn('Layer for otel-example-quarkus', result.stdout)
+        with tempfile.TemporaryDirectory() as directory:
+            # The module directory is never reached through a symbolic link.
+            outside = Path(directory, 'outside')
+            self.app(str(outside), module='.')
+            Path(directory, 'source').mkdir()
+            Path(directory, 'source/linked').symlink_to(outside / 'source')
+            result = self.layer(directory, MODULE='linked', MODULE_PATH='linked')
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('crosses a symbolic link', result.stderr)
+            self.assertFalse(Path(directory, 'work/layer.tar').exists())
+            # A directory the build did not produce is refused.
+            result = self.layer(directory, MODULE='missing', MODULE_PATH='missing')
+            self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_layer_holds_the_fast_jar_under_deployments_owned_by_185_and_is_reproducible(self):
         import tarfile
@@ -2664,11 +2692,30 @@ class RunToolTests(unittest.TestCase):
             dnsPolicy='None', dnsConfig={'nameservers': ['127.0.0.1']})}])
         build = next(t for t in pipeline['tasks'] if t['name'] == 'build-test')
         self.assertEqual({p['name']: p['value'] for p in build['params']},
-                         {'module': '$(params.module)', 'services': 'none', 'maven-args': ['-DskipTests', '-DskipITs']})
+                         {'module': '$(params.path)', 'services': 'none', 'maven-args': ['-DskipTests', '-DskipITs']})
+        self.assertEqual({p['name']: p['value'] for p in spec['params'] if p['name'] in ('module', 'path')},
+                         {'module': 'rest-villains', 'path': 'rest-villains'}, 'without a path the module is its directory')
         image = next(t for t in pipeline['tasks'] if t['name'] == 'image')
         self.assertEqual(image['runAfter'], ['build-test'])
         values = {p['name']: p['value'] for p in image['params']}
+        self.assertEqual((values['module'], values['path']), ('$(params.module)', '$(params.path)'))
         self.assertEqual(values['revision'], '$(tasks.checkout.results.commit)', 'the verified commit, not the request')
+        # A root module: its directory "." built into the image its name names.
+        root = runner.maven_image('os-santiago/otel-example-quarkus', SHA, 'otel-example-quarkus', base, '10.96.200.50:5000',
+                                  path='.')
+        self.assertEqual({p['name']: p['value'] for p in root['spec']['params'] if p['name'] in ('module', 'path')},
+                         {'module': 'otel-example-quarkus', 'path': '.'})
+        self.assertEqual(root['metadata']['labels']['ai-sdlc.io/target'], 'otel-example-quarkus')
+        for bad_path in ('..', '../x', 'a/../b', './a', '/srv', ''):
+            with self.assertRaises(ValueError, msg=bad_path):
+                runner.maven_image('a/b', SHA, 'otel-example-quarkus', base, '10.96.200.50:5000', path=bad_path)
+        with self.assertRaises(ValueError, msg='a root module needs an image name'):
+            runner.maven_image('a/b', SHA, '.', base, '10.96.200.50:5000')
+        root_observed = {'succeeded': True, 'commit': SHA, 'image': runner.DELIVERY_REGISTRY + '/otel-example-quarkus@sha256:' + 'c' * 64,
+                         'summary': {'module': '.', 'mavenExitCode': 0}}
+        self.assertFalse(runner.passed(root_observed, SHA), 'the summary names a directory, not an image')
+        self.assertTrue(runner.passed(root_observed, SHA, image_name='otel-example-quarkus'))
+        self.assertFalse(runner.passed(root_observed, SHA, image_name='rest-villains'))
         self.assertEqual(values['build-summary'], '$(tasks.build-test.results.summary)')
         for bad in (dict(module='Rest'), dict(module='a/b'), dict(base='docker.io/x@sha256:' + 'b' * 64),
                     dict(base=runner.DELIVERY_REGISTRY + '/base:1'), dict(address='registry:5000'),
@@ -2701,6 +2748,19 @@ class RunToolTests(unittest.TestCase):
             runner.main(cli + ['--revision', SHA, '--maven-arg=-DskipTests=false'])
         with self.assertRaisesRegex(ValueError, 'fixed arguments'):
             runner.main(cli + ['--revision', SHA, '--services', 'postgres'])
+        with self.assertRaisesRegex(ValueError, 'maven-image only'):
+            runner.main(['maven-build-test', '--project', str(PROJECT), '--module', 'rest-villains', '--revision', SHA,
+                         '--image', 'rest-villains'])
+        # The otel catalog's root module: --module . selects it, --image names the image.
+        otel = ['maven-image', '--project', str(PROJECTS_DIR / 'otel-example-quarkus.json'), '--module', '.',
+                '--base-image', base, '--registry-address', '10.96.200.50:5000', '--revision', SHA]
+        with self.assertRaisesRegex(ValueError, 'one lowercase path segment'):
+            runner.main(otel)
+        rendered = []
+        with patch.object(runner, 'connect', side_effect=lambda *a, **k: rendered.append(1) or (_ for _ in ()).throw(ValueError('connect'))):
+            with self.assertRaisesRegex(ValueError, 'connect'):
+                runner.main(otel + ['--image', 'otel-example-quarkus'])
+        self.assertEqual(rendered, [1], 'the root module run renders before any cluster access')
 
     def test_image_run_on_the_internal_registry_takes_its_base_and_host_only_on_openshift(self):
         selection = runner.image_selection('internal', 'ai-sdlc-production', 'openshift')
@@ -2809,6 +2869,20 @@ class RunToolTests(unittest.TestCase):
         # The image build is unaffected: it packages without tests.
         args.pipeline, args.base_image, args.registry_address = 'maven-image', runner.DELIVERY_REGISTRY + '/base@sha256:' + 'b' * 64, '10.96.200.50:5000'
         self.assertEqual(runner.render_from_args(args, project)['spec']['pipelineRef'], {'name': 'ai-sdlc-maven-image'})
+
+    def test_every_committed_catalog_loads_and_the_otel_catalog_has_one_root_module(self):
+        for path in sorted(PROJECTS_DIR.glob('*.json')):
+            runner.load_project(path)
+        otel = runner.load_project(PROJECTS_DIR / 'otel-example-quarkus.json')
+        self.assertEqual(otel['repository'], 'os-santiago/otel-example-quarkus')
+        self.assertEqual(list(otel['modules']), ['.'])
+        self.assertEqual((otel['modules']['.']['status'], otel['modules']['.']['services']), ('supported', ['none']))
+        # The cache fill and build-test take the root directory itself.
+        args = runner.argparse.Namespace(pipeline='maven-dependencies', repository=None, revision=SHA, module='.',
+                                         services=None, maven_arg=None, allow_unverified=False, maven_mirror_url='',
+                                         runtime_class='ai-sdlc-offline')
+        fill = runner.render_runs(args, otel)
+        self.assertEqual([{p['name']: p['value'] for p in r['spec']['params']}['module'] for r in fill], ['.'])
 
     def test_catalog_browser_key_is_a_boolean(self):
         for value in ('true', 1, None, []):

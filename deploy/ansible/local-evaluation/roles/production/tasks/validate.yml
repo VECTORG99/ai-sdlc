@@ -60,10 +60,21 @@
   ansible.builtin.assert:
     that:
       - item.name is match('^[a-z0-9]+([._-][a-z0-9]+)*$')
-      - item.database_service is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
-      - item.database is match('^[a-z_][a-z0-9_]{0,62}$')
-      - item.database_user is match('^[a-z_][a-z0-9_]{0,62}$')
-      - item.datasource in ['jdbc', 'reactive']
+      # path (optional): the module directory, "." or a relative directory
+      # without dot segments (the Tekton CI catalog's module key).
+      - >-
+        item.path is not defined or item.path == '.'
+        or (item.path is string and item.path is match('^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$')
+            and not ('/' ~ item.path ~ '/') is search('/[.][.]?/'))
+      # The database is all or nothing: database_service with its database,
+      # user and datasource kind, or none of them.
+      - >-
+        item.database_service is defined
+        or (item.database is not defined and item.database_user is not defined and item.datasource is not defined)
+      - item.database_service is not defined or item.database_service is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+      - item.database_service is not defined or item.database | default('') is match('^[a-z_][a-z0-9_]{0,62}$')
+      - item.database_service is not defined or item.database_user | default('') is match('^[a-z_][a-z0-9_]{0,62}$')
+      - item.database_service is not defined or item.datasource | default('') in ['jdbc', 'reactive']
       - item.port | int > 0 and item.port | int < 65536
       - ai_sdlc_production_exposure == 'route' or (item.node_port | default(0) | int >= 30000 and item.node_port | default(0) | int <= 32767)
       - ai_sdlc_production_exposure != 'route' or (item.name ~ '-' ~ ai_sdlc_production_namespace) | length <= 63
@@ -71,9 +82,11 @@
         ai_sdlc_production_exposure != 'route' or ai_sdlc_production_apps_domain == ''
         or (item.name ~ '-' ~ ai_sdlc_production_namespace ~ '.' ~ ai_sdlc_production_apps_domain) | length <= 253
       - item.smoke is match('^/[A-Za-z0-9/_.-]*$')
+      - item.page | default('/') == '' or item.page | default('/') is match('^/[A-Za-z0-9/_.-]*$')
     fail_msg: >-
-      Invalid production module {{ item.name | default('?') }}: name, database names, datasource (jdbc or reactive),
-      port, NodePort (30000-32767, nodeport exposure), smoke path, or (route exposure)
+      Invalid production module {{ item.name | default('?') }}: name, path ("." or a relative directory
+      without dot segments), database (database_service, database, database_user and datasource jdbc or reactive,
+      all or none), port, NodePort (30000-32767, nodeport exposure), smoke and page paths, or (route exposure)
       name and namespace longer than one DNS label or a Route host over 253 characters.
     quiet: true
   loop: "{{ ai_sdlc_production_modules }}"
