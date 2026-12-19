@@ -216,11 +216,15 @@ append task reads: `"."` for a root module or a relative directory without
 dot segments that no symbolic link leaves; equal to `module` for a module
 directory named like its image), `base-image` (a delivery registry image
 pinned by digest) and `registry-address` (the registry Service cluster IP and
-port). Both the module directory and its `target/quarkus-app` must resolve to
-themselves inside the checkout: a symbolic link anywhere on that path, for
-example a `target` that points at another module's build output, is refused
-and nothing is packaged. `maven-build-test` and `maven-dependencies` refuse a
-module directory reached through a symbolic link before Maven starts.
+port). Both the module directory and its `target/quarkus-app` must be real
+directories inside the checkout. Every component of the path, from the
+checkout root, is checked: a symbolic link anywhere on it (for example a
+`target` that points at another module's build output) or a component name
+with a control character or newline is refused. Then the exact physical path
+(read without losing trailing newlines) must equal the expected one, and
+nothing is packaged. `maven-build-test` and `maven-dependencies` apply the
+same check to the module directory before Maven starts. Directory names with
+control characters are refused even when legitimate.
 
 `path` is a required parameter, added with root-module delivery. Rollout:
 

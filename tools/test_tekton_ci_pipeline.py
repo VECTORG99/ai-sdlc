@@ -719,6 +719,28 @@ class ScriptTests(unittest.TestCase):
                     self.assertIn('crosses a symbolic link', result.stderr)
                     self.assertNotIn('Offline Maven verify', result.stdout)
                     self.assertNotIn('Resolving dependencies', result.stdout)
+                # Names a command substitution would normalize: a link to a
+                # sibling whose physical name only adds a trailing newline (or
+                # a control character), and a checkout whose own name has one.
+                # None of them reaches Maven.
+                for module, suffix in (('nl', '\n'), ('nls', '\n\n'), ('bel', '\x07')):
+                    real = Path(directory, 'source', module + suffix)
+                    real.mkdir()
+                    real.joinpath('pom.xml').write_text('<project/>')
+                    Path(directory, 'source', module).symlink_to(real.name)
+                    result = execute(text, dict(base, MODULE=module, SERVICES='none'))
+                    self.assertEqual(result.returncode, 2, (task, module, result.stderr))
+                    self.assertIn('crosses a symbolic link or has a control character', result.stderr)
+                    self.assertNotIn('Offline Maven verify', result.stdout)
+                    self.assertNotIn('Resolving dependencies', result.stdout)
+                for name in ('checkout\n', 'check\x01out'):
+                    Path(directory, name, 'app').mkdir(parents=True)
+                    Path(directory, name, 'app/pom.xml').write_text('<project/>')
+                    result = execute(text, dict(base, SOURCE=directory + '/' + name, MODULE='app', SERVICES='none'))
+                    self.assertEqual(result.returncode, 2, (task, name, result.stderr))
+                    self.assertIn('unusual name', result.stderr)
+                    self.assertNotIn('Offline Maven verify', result.stdout)
+                    self.assertNotIn('Resolving dependencies', result.stdout)
 
     def test_dependencies_resolve_through_the_repository_manager_when_installed(self):
         committed = by_kind('Task')['maven-dependencies']
@@ -2603,6 +2625,42 @@ class ImageTaskTests(unittest.TestCase):
                 result = self.layer(directory, MODULE='otel-example-quarkus', MODULE_PATH='.')
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertFalse(Path(directory, 'work/layer.tar').exists())
+
+    def test_layer_refuses_names_a_command_substitution_would_normalize(self):
+        import shutil
+        for suffix in ('\n', '\n\n', '\x07'):
+            # The module directory is a link to a sibling that differs only by
+            # the suffix.
+            with tempfile.TemporaryDirectory() as directory:
+                real = self.app(directory, module='rest-villains' + suffix)
+                Path(directory, 'source/rest-villains').symlink_to('rest-villains' + suffix)
+                result = self.layer(directory)
+                self.assertEqual(result.returncode, 1, (suffix, result.stderr))
+                self.assertIn('crosses a symbolic link or has a control character', result.stderr)
+                self.assertFalse(Path(directory, 'work/layer.tar').exists(), suffix)
+            # target or target/quarkus-app is a link to such a sibling holding
+            # another build output.
+            for linked in ('target', 'target/quarkus-app'):
+                with tempfile.TemporaryDirectory() as directory:
+                    other = self.app(directory, module='rest-heroes')
+                    module = Path(directory, 'source/rest-villains')
+                    module.joinpath(linked).parent.mkdir(parents=True, exist_ok=True)
+                    twin = module.joinpath(linked + suffix)
+                    shutil.copytree(other.parent if linked == 'target' else other, twin)
+                    module.joinpath(linked).symlink_to(twin.name)
+                    result = self.layer(directory)
+                    self.assertEqual(result.returncode, 1, (suffix, linked, result.stderr))
+                    self.assertIn('through a symbolic link or a control character', result.stderr)
+                    self.assertFalse(Path(directory, 'work/layer.tar').exists(), (suffix, linked))
+        # A checkout whose own name holds a newline or control character.
+        for name in ('source\n', 'sou\x01rce'):
+            with tempfile.TemporaryDirectory() as directory:
+                self.app(directory)
+                Path(directory, 'source').rename(Path(directory, name))
+                result = self.layer(directory, SOURCE=directory + '/' + name)
+                self.assertEqual(result.returncode, 1, (name, result.stderr))
+                self.assertIn('unusual name', result.stderr)
+                self.assertFalse(Path(directory, 'work/layer.tar').exists(), name)
 
     def test_layer_holds_the_fast_jar_under_deployments_owned_by_185_and_is_reproducible(self):
         import tarfile
