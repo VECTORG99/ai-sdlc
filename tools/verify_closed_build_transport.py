@@ -59,7 +59,7 @@ def main():
     elif args.installer_image:
         raise ValueError('Installer image requires production installer mode')
     node = args.cluster + '-control-plane'
-    kubectl = [str(tools / 'kubectl-1.35.8'), '--kubeconfig', str(state / 'kubeconfig')]
+    kubectl = [str(tools / 'kubectl-1.35.8-amd64'), '--kubeconfig', str(state / 'kubeconfig')]
     deadline = supply_chain_install.Deadline(1400)
     nonce = secrets.token_hex(12)
     identity = secrets.token_hex(32)

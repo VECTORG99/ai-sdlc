@@ -189,14 +189,16 @@ def tools_check(cache, lock_path=TOOLS_LOCK):
     if platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'amd64'):
         return check('host-tools', 'fail', 'platform-unsupported', 'this release supports Linux amd64',
                      'use a Linux amd64 host'), {}
+    arch = install.host_arch()
     lock = json.loads(Path(lock_path).read_text())
     binaries, missing, mismatched = {}, [], []
     for name in install.CLUSTER_TOOLS:
         entry = lock[name]
-        target = cache / (name + '-' + entry['version'])
+        pinned = entry['arches'][arch]
+        target = cache / install.tool_cache_name(name, entry, arch)
         if not target.is_file():
             missing.append(name + ' ' + entry['version'])
-        elif install.digest(target.read_bytes()) != entry['binarySha256']:
+        elif install.digest(target.read_bytes()) != pinned['binarySha256']:
             mismatched.append(name + ' ' + entry['version'])
         else:
             binaries[name] = str(target)

@@ -145,7 +145,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn('install.sh', step.get('run', ''))
 
     def test_cosign_pin_matches_the_tool_lock(self):
-        lock = json.loads(LOCK.read_text())['cosign']
+        lock = json.loads(LOCK.read_text())['cosign']['arches']['amd64']
         step = next(s for s in self.jobs['sign']['steps'] if 'COSIGN_URL' in s.get('env', {}))
         self.assertEqual(step['env'], {'COSIGN_URL': lock['url'], 'COSIGN_SHA256': lock['sha256']})
         self.assertIn('sha256sum -c -', step['run'])

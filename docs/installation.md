@@ -64,7 +64,8 @@ changes host privileges or silently retries as root. See the
 
 The script downloads pinned kind, kubectl and Helm clients into the user's
 cache and verifies archive **and extracted binary** SHA-256 values from
-[`install-tools.lock.json`](../tools/install-tools.lock.json). It creates a
+[`install-tools.lock.json`](../tools/install-tools.lock.json), which pins each
+tool per host architecture (`amd64`, `arm64`). It creates a
 loopback-bound Kubernetes API and uses a dedicated kubeconfig in
 `~/.local/state/ai-sdlc/<cluster>/kubeconfig`. It does not change the default
 kubeconfig/context. `XDG_CACHE_HOME` and `XDG_STATE_HOME` are supported.

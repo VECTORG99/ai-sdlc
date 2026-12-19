@@ -36,7 +36,7 @@ def main():
     ownership=json.loads((state/'konflux-ownership.json').read_text())
     if ownership['cluster']!=args.cluster or ownership['scope']!='isolated-konflux':raise ValueError('Not an owned isolated Konflux installation')
     provider=ownership['provider'];node=args.cluster+'-control-plane'
-    kubectl=[str(tools/'kubectl-1.35.8'),'--kubeconfig',str(state/'kubeconfig')]
+    kubectl=[str(tools/'kubectl-1.35.8-amd64'),'--kubeconfig',str(state/'kubeconfig')]
     deadline=supply_chain_install.Deadline(1800)
     token=secrets.token_hex(6);namespace='ai-sdlc-konflux-build-'+token;pv=namespace+'-volume'
     root='/tmp/ai-sdlc-507-'+token

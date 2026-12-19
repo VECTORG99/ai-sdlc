@@ -21,7 +21,7 @@ def main():
     state_dir=Path.home()/'.local/state/ai-sdlc'/args.cluster
     owner=json.loads((state_dir/'konflux-ownership.json').read_text())
     tools=Path.home()/'.cache/ai-sdlc/tools'
-    kubectl=[str(tools/'kubectl-1.35.8'),'--kubeconfig',str(state_dir/'kubeconfig'),'--context','kind-'+args.cluster]
+    kubectl=[str(tools/'kubectl-1.35.8-amd64'),'--kubeconfig',str(state_dir/'kubeconfig'),'--context','kind-'+args.cluster]
     def call(argv,**kw):return install.run(kubectl+argv,capture_output=True,timeout=45,**kw)
     actual=json.loads(call(['get','namespace','kube-system','-o','json']).stdout)['metadata']['uid']
     platform.verify_cluster(install.run,kubectl,state_dir,args.cluster,owner['provider'],actual)

@@ -25,7 +25,7 @@ def main():
     owner = json.loads((state / 'konflux-ownership.json').read_text())
     if owner['cluster'] != args.cluster or owner['scope'] != 'isolated-konflux':
         raise ValueError('Owned isolated Konflux fixture required')
-    kubectl = [str(tools / 'kubectl-1.35.8'), '--kubeconfig', str(state / 'kubeconfig')]
+    kubectl = [str(tools / 'kubectl-1.35.8-amd64'), '--kubeconfig', str(state / 'kubeconfig')]
     namespace = 'ai-sdlc-builds'; nonce = secrets.token_hex(12)
     policy_name = 'ai-sdlc-build-pods-fixture-' + nonce
     uid = None; owned = []; run_uids = []; create_attempted = False

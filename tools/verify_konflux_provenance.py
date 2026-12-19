@@ -46,7 +46,7 @@ def main():
     image=repository+'@'+digest
     state,tools=guard.installation_paths(args.cluster);ownership=json.loads((state/'konflux-ownership.json').read_text())
     if ownership['cluster']!=args.cluster or ownership['scope']!='isolated-konflux':raise ValueError('Unexpected cluster ownership')
-    kubectl=[str(tools/'kubectl-1.35.8'),'--kubeconfig',str(state/'kubeconfig')]
+    kubectl=[str(tools/'kubectl-1.35.8-amd64'),'--kubeconfig',str(state/'kubeconfig')]
     deadline=supply_chain_install.Deadline(600)
     nonce=secrets.token_hex(12)
     namespace='ai-sdlc-provenance-'+nonce[:12];uid=None;create_attempted=False

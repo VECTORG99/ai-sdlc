@@ -111,7 +111,7 @@ def main():
     if ownership['scope'] != 'isolated-konflux' or ownership['cluster'] != args.cluster:
         raise ValueError('Unexpected cluster ownership')
     provider = ownership['provider']; node = args.cluster+'-control-plane'
-    kubectl = [str(tools/'kubectl-1.35.8'), '--kubeconfig', str(state/'kubeconfig')]
+    kubectl = [str(tools/'kubectl-1.35.8-amd64'), '--kubeconfig', str(state/'kubeconfig')]
     deadline = supply_chain_install.Deadline(600)
     namespace = 'ai-sdlc-image-smoke-'+secrets.token_hex(6)
     uid = None
