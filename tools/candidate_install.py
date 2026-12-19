@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import secrets
 
+import install_images
+
 # Generation budget bounds selectable at installation. The defaults are the
 # reviewed profile; the maxima stay within the runtime's own limits (64 steps,
 # the per-allocation model call cap modelmailbox.MaxRequests; 1,800 s,
@@ -42,6 +44,13 @@ DEFAULT_CALL_SECONDS = 60
 # (internal/generatortools Offered); npm tools are not offered yet.
 OFFERED_TOOL_PIPELINES = ('maven-build-test',)
 
+
+def reviewed_platforms(item):
+    """The image identity comes from a reviewed publication shape: today's
+    multi-architecture index, or the pre-multi-architecture amd64 publication
+    the checked-in pins were verified under. Evidence is never rewritten, so
+    the legacy shape stays valid for the pins that legitimately carry it."""
+    return item.get('platforms') == install_images.PLATFORMS or item.get('platform') == 'linux/amd64'
 
 def generation_budget(seconds=None, steps=None, model_upstream=False):
     """Validated (seconds, steps); None selects the reviewed default.
@@ -369,7 +378,7 @@ def desired_values(root, image_lock_path, lock, verification=False, review=False
                          ('model-mailbox', images.get('model-mailbox', {}).get('digest'))]:
         item = images.get(name, {})
         if (item.get('revision') != lock['image']['tag'] or item.get('repository') != lock['image']['repository']
-                or item.get('platform') != 'linux/amd64' or item.get('digest') != digest
+                or not reviewed_platforms(item) or item.get('digest') != digest
                 or not isinstance(digest, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', digest)):
             raise ValueError('Invalid execution image publication identity')
     adev = (root / 'runtime/k8s/deploy/helm/ai-sdlc-k8s-runtime/files/adev-profile.yaml').read_text()
@@ -402,7 +411,7 @@ def desired_values(root, image_lock_path, lock, verification=False, review=False
         item = images.get('verifier', {})
         value = item.get('digest')
         if (item.get('component') != 'verifier' or item.get('revision') != lock['image']['tag'] or item.get('repository') != lock['image']['repository']
-                or item.get('platform') != 'linux/amd64' or not isinstance(value, str)
+                or not reviewed_platforms(item) or not isinstance(value, str)
                 or not re.fullmatch(r'sha256:[a-f0-9]{64}', value)):
             raise ValueError('Verification requires matching reviewed verifier image publication')
         result['verifier'] = {'digest': value}

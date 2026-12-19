@@ -23,7 +23,8 @@ Before writing anything, it verifies each image's keyless signature (see
 [Signature verification](#signature-verification)).
 
 The resolver requires all nine component identity artifacts from the same
-successful push run, exact source revision, repository, workflow and platform.
+successful push run, exact source revision, repository, workflow and
+architecture set.
 It verifies each downloaded ZIP against GitHub's reported SHA-256 and size,
 accepts one bounded JSON entry, rejects duplicate fields and checks all identity
 fields. GitHub responses have a 1 MiB file limit, 30-second request limit and
@@ -48,12 +49,18 @@ installer does not read this file, and the image lock is unchanged. See
 
 Before it writes any file, the resolver verifies the keyless signature of every
 resolved image digest (all nine, or up to sixteen with the `--include-*`
-options). On a push to `main`, the `images` job of `containers.yml` builds and
-pushes each image, records its digest, and generates a CycloneDX SBOM of that
-digest. It uploads the SBOM with its SHA-256 and size. The separate `sign` job
-is the only job that can request an OIDC token, and it runs no third-party
-action. It checks each SBOM's digest and size, then uses a checksum-pinned
-cosign to sign each digest and attest the SBOM to it. A GitHub OIDC token yields
+options). On a push to `main`, the `images` job of `containers.yml` builds each
+image natively for linux/amd64 and linux/arm64 and pushes the per-architecture
+images, recording each digest and generating a CycloneDX SBOM of it. It uploads
+each SBOM with its SHA-256 and size. The `manifest` job composes each pair of
+runnable image manifests into a multi-architecture index, pushes it as the
+component tag and records the index digest as the published identity; the
+resolver verifies exactly that architecture set (`linux/amd64,linux/arm64`),
+so every cluster pulls its own architecture of the pinned index digest. The
+separate `sign` job is the only job that can request an OIDC token, and it runs
+no third-party action. It checks each SBOM's digest and size, then uses a
+checksum-pinned cosign to sign each index digest and attest both
+per-architecture SBOMs to it. A GitHub OIDC token yields
 a short-lived Fulcio certificate, and the signature is recorded in the Rekor
 transparency log. No long-lived signing key exists. Tags are never signed or
 verified.

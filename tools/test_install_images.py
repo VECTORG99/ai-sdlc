@@ -26,7 +26,7 @@ def run():
 
 def archive(component, *, changes=None, filename=None, extra=False, raw=None):
     identity = {'component': component, 'digest': 'sha256:' + 'b' * 64, 'repository': images.REGISTRY,
-                'revision': SHA, 'platform': 'linux/amd64'}
+                'revision': SHA, 'platforms': list(images.PLATFORMS)}
     identity.update(changes or {})
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as z:
@@ -207,7 +207,7 @@ class ImageResolutionTests(unittest.TestCase):
     def test_cli_writes_the_toolchain_pin_beside_an_unchanged_lock(self):
         names = images.ARTIFACT_COMPONENTS | images.TOOLCHAIN_COMPONENTS
         identities = {name: {'component': name, 'digest': 'sha256:' + ('c' if name == 'playwright-java' else 'b') * 64,
-                             'repository': images.REGISTRY, 'revision': SHA, 'platform': 'linux/amd64'}
+                             'repository': images.REGISTRY, 'revision': SHA, 'platforms': list(images.PLATFORMS)}
                       for name in names}
         lock = {'image': {'repository': images.REGISTRY, 'tag': SHA},
                 'components': {key: {'digest': identities[name]['digest']} for key, name in images.COMPONENTS.items()},
@@ -285,7 +285,11 @@ class ImageResolutionTests(unittest.TestCase):
 
     def test_rejects_tampering_wrong_source_and_archive_paths(self):
         cases = [{'changes': {'revision': 'c' * 40}}, {'changes': {'repository': 'other/image'}},
-                 {'changes': {'platform': 'linux/arm64'}}, {'changes': {'digest': 'mutable:tag'}},
+                 {'changes': {'platforms': ['linux/amd64']}},
+                 {'changes': {'platforms': ['linux/arm64', 'linux/amd64']}},
+                 {'changes': {'platforms': ['linux/amd64', 'linux/arm64', 'linux/riscv64']}},
+                 {'changes': {'platform': 'linux/amd64'}},
+                 {'changes': {'digest': 'mutable:tag'}},
                  {'filename': '../worker.json'}, {'extra': True},
                  {'raw': '{"component":"worker","component":"worker"}'}, {'raw': 'x' * 4097}]
         for options in cases:
@@ -317,7 +321,7 @@ class ImageResolutionTests(unittest.TestCase):
         import candidate_install
         identities = {name: {'component': name, 'digest': 'sha256:'+'b'*64,
                             'repository': images.REGISTRY, 'revision': SHA,
-                            'platform': 'linux/amd64'}
+                            'platforms': list(images.PLATFORMS)}
                       for name in images.ARTIFACT_COMPONENTS | {'artifact-builder','build-controller','deployer'}}
         lock = {'image': {'repository': images.REGISTRY, 'tag': SHA},
                 'components': {key: {'digest': identities[name]['digest']} for key,name in images.COMPONENTS.items()},
@@ -360,7 +364,7 @@ DIGEST_B = 'sha256:' + 'b' * 64
 
 def identities(*components):
     return {name: {'component': name, 'digest': DIGEST_B, 'repository': images.REGISTRY,
-                   'revision': SHA, 'platform': 'linux/amd64'} for name in components}
+                   'revision': SHA, 'platforms': list(images.PLATFORMS)} for name in components}
 
 
 def git_responses(revision, sentinel=True):
@@ -684,6 +688,33 @@ class SignatureVerificationTests(unittest.TestCase):
                     self.assertIn('verify=install_images.signature_verifier(', call[:400])
         self.assertGreaterEqual(callers, 12)
 
+
+    def test_multiarch_publication_workflow_stays_consistent(self):
+        import re
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / '.github/workflows/containers.yml').read_text()
+        component_list = 'component: [intake, admission-controller, orchestrator, worker, release-manager, relay, verifier, migrator, model-mailbox, artifact-builder, build-controller, deployer, browser-verifier, flow-console, delivery-controller, playwright-java]'
+        # images builds every component for both architectures, manifest
+        # composes per component, sign signs per component: three copies of
+        # the same component matrix.
+        self.assertEqual(workflow.count(component_list), 3)
+        self.assertIn('arch: [amd64, arm64]', workflow)
+        self.assertIn("runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}", workflow)
+        self.assertIn('platforms: linux/${{ matrix.arch }}', workflow)
+        self.assertNotIn('platforms: linux/amd64\n', workflow,
+                         'no build may stay amd64-only')
+        # The signed identity is the index composed by the manifest job of the
+        # same run; sign never depends on the per-architecture builds directly.
+        self.assertIn('needs: manifest', workflow)
+        self.assertEqual(workflow.count('docker buildx imagetools create'), 1)
+        self.assertIn("'platforms': ['linux/amd64', 'linux/arm64']", workflow)
+        # Tags carry the architecture so one arch can never overwrite the other.
+        self.assertIn('-${{ matrix.arch }}\n', workflow)
+        # Per-architecture identities and SBOMs travel in arch-suffixed
+        # artifacts that never collide with the signed identity classes.
+        self.assertIn('name: arch-image-${{ matrix.component }}-${{ matrix.arch }}', workflow)
+        self.assertIn('name: sbom-${{ matrix.component }}-${{ matrix.arch }}', workflow)
+
     def test_sentinel_and_signing_workflow_stay_consistent(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / '.github/workflows/containers.yml').read_text()
@@ -786,12 +817,18 @@ class SignatureVerificationTests(unittest.TestCase):
     def test_workflow_signs_every_published_component_by_digest_only(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/containers.yml').read_text()
         matrices = re.findall(r'^ +component: \[([^\]]+)\]$', workflow, re.MULTILINE)
-        self.assertEqual(len(matrices), 2)
+        # images builds, manifest composes and sign signs the same component set.
+        self.assertEqual(len(matrices), 3)
         self.assertEqual(matrices[0], matrices[1])
+        self.assertEqual(matrices[1], matrices[2])
         self.assertTrue(images.ARTIFACT_COMPONENTS <= {name.strip() for name in matrices[0].split(',')})
         sign = workflow[workflow.index('\n  sign:\n'):]
         images_job = workflow[:workflow.index('\n  sign:\n')].split('jobs:', 1)[1]
         self.assertNotIn('id-token', images_job)
+        # Only the sign job may hold the OIDC token: neither the builds nor the
+        # index composition can mint the signing identity.
+        manifest_job = workflow[workflow.index('\n  manifest:\n'):workflow.index('\n  sign:\n')]
+        self.assertNotIn('id-token', manifest_job)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", sign)
         self.assertIn('cosign sign --yes "$IMAGE"', sign)
         self.assertIn("output.write('image=' + identity['repository'] + '@' + identity['digest']", sign)

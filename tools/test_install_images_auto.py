@@ -36,7 +36,7 @@ def publication(run_id, revision, components):
     artifacts = []
     for index, component in enumerate(sorted(components), 1):
         identity = {'component': component, 'digest': 'sha256:' + hashlib.sha256(component.encode()).hexdigest(),
-                    'repository': install_images.REGISTRY, 'revision': revision, 'platform': 'linux/amd64'}
+                    'repository': install_images.REGISTRY, 'revision': revision, 'platforms': list(install_images.PLATFORMS)}
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(component + '.json', json.dumps(identity))

@@ -28,6 +28,11 @@ TOOLCHAIN_COMPONENTS = {'playwright-java'}
 # Keyless signer identity: only this repository's containers workflow, running
 # on refs/heads/main for a push, signs runtime images (containers.yml `sign`).
 WORKFLOW_REF = 'refs/heads/main'
+# The signed publication is a multi-architecture index covering exactly these
+# platforms, recorded and verified as a sorted list; a cluster pulls its own
+# architecture of the pinned index digest with no arch-aware logic downstream.
+PLATFORMS = ['linux/amd64', 'linux/arm64']
+
 CERTIFICATE_IDENTITY = 'https://github.com/' + REPOSITORY + '/.github/workflows/containers.yml@' + WORKFLOW_REF
 CERTIFICATE_ISSUER = 'https://token.actions.githubusercontent.com'
 # Signing cutover sentinel. A revision whose tree contains this file (read by
@@ -180,9 +185,9 @@ def image_identity(raw, metadata, component, revision):
             raise ValueError('Unexpected image identity archive layout')
         identity = decode(archive.read(entries[0]))
     if (not isinstance(identity, dict)
-            or set(identity) != {'component', 'digest', 'repository', 'revision', 'platform'}
+            or set(identity) != {'component', 'digest', 'repository', 'revision', 'platforms'}
             or identity['component'] != component or identity['repository'] != REGISTRY
-            or identity['revision'] != revision or identity['platform'] != 'linux/amd64'
+            or identity['revision'] != revision or identity['platforms'] != PLATFORMS
             or not isinstance(identity['digest'], str) or not DIGEST.fullmatch(identity['digest'])):
         raise ValueError('Published image identity does not match the requested source')
     return identity
