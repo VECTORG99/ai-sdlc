@@ -18,6 +18,7 @@ import konflux_runtime_install as platform
 import prepared_resources
 import reviewer_upgrade_history
 import reviewer_upgrade_targets
+from oci_platform import host_arch
 import upgrade_backup_data as data
 from upgrade_fence_client import Fence
 
@@ -120,8 +121,11 @@ class ReviewerImageUpgrade(ApprovalWindow):
         image = self.selection['workerImage']
         capture([self.config.provider, 'pull', image], timeout=120)
         inspected = json.loads(capture([self.config.provider, 'image', 'inspect', image]))
+        arch = host_arch()
+        if not arch:
+            raise ValueError('Reviewer host platform unsupported')
         if (len(inspected) != 1 or inspected[0].get('Os') != 'linux'
-                or inspected[0].get('Architecture') != 'amd64'
+                or inspected[0].get('Architecture') != arch
                 or image not in inspected[0].get('RepoDigests', [])):
             raise ValueError('Published reviewer image identity or platform differs')
         compile_build = lambda request: build_runtime_install.component_call(
