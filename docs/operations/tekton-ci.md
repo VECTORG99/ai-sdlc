@@ -216,7 +216,30 @@ append task reads: `"."` for a root module or a relative directory without
 dot segments that no symbolic link leaves; equal to `module` for a module
 directory named like its image), `base-image` (a delivery registry image
 pinned by digest) and `registry-address` (the registry Service cluster IP and
-port). No container
+port). Both the module directory and its `target/quarkus-app` must resolve to
+themselves inside the checkout: a symbolic link anywhere on that path, for
+example a `target` that points at another module's build output, is refused
+and nothing is packaged. `maven-build-test` and `maven-dependencies` refuse a
+module directory reached through a symbolic link before Maven starts.
+
+`path` is a required parameter, added with root-module delivery. Rollout:
+
+- Reinstall the catalog (`./install.sh local ... --tekton-ci`) and the
+  delivery controller from the same revision. A controller or
+  `tools/tekton_ci_run.py` from before `path` creates image runs without it,
+  and Tekton refuses them against the new pipeline (a missing parameter
+  without a default); the old caller fails, it never builds another
+  directory. Update `tools/tekton_ci_run.py` with the checkout.
+- PipelineRuns created before the reinstall keep the pipeline and task
+  specifications Tekton resolved when they started, so a run in progress
+  finishes with the old shape. To avoid mixing shapes in one delivery,
+  reinstall while no `ai-sdlc-maven-image` run is pending
+  (`kubectl -n ai-sdlc-ci get pipelineruns -l ai-sdlc.io/pipeline=ai-sdlc-maven-image`).
+  A delivery whose image run failed on the missing parameter fails at its
+  image build; deliver again (or rerun the production role) after the
+  reinstall.
+- Rolling back to a release before `path` reinstalls the old catalog and
+  controller together; manifests must drop `delivery.modules[].path` first. No container
 engine runs: buildah and kaniko need privileges that restricted Pod Security
 refuses, and `Dockerfile.jvm` installs packages. The base comes from the
 production Ansible role. Only cluster administrators and the

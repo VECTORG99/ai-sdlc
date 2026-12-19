@@ -705,6 +705,20 @@ class ScriptTests(unittest.TestCase):
                 for module, services, mirror in cases:
                     result = execute(text, dict(base, MODULE=module, SERVICES=services, MAVEN_MIRROR_URL=mirror))
                     self.assertEqual(result.returncode, 2, (task, module, services, mirror, result.stderr))
+                # A module directory reached through a symbolic link (here to a
+                # module outside the checkout) is refused before Maven starts.
+                outside = Path(directory, 'outside')
+                outside.mkdir()
+                outside.joinpath('pom.xml').write_text('<project/>')
+                Path(directory, 'source/linked').symlink_to(outside)
+                Path(directory, 'source/nested').mkdir()
+                Path(directory, 'source/nested/inner').symlink_to(outside)
+                for module in ('linked', 'nested/inner'):
+                    result = execute(text, dict(base, MODULE=module, SERVICES='none'))
+                    self.assertEqual(result.returncode, 2, (task, module, result.stderr))
+                    self.assertIn('crosses a symbolic link', result.stderr)
+                    self.assertNotIn('Offline Maven verify', result.stdout)
+                    self.assertNotIn('Resolving dependencies', result.stdout)
 
     def test_dependencies_resolve_through_the_repository_manager_when_installed(self):
         committed = by_kind('Task')['maven-dependencies']
@@ -2567,6 +2581,28 @@ class ImageTaskTests(unittest.TestCase):
             # A directory the build did not produce is refused.
             result = self.layer(directory, MODULE='missing', MODULE_PATH='missing')
             self.assertEqual(result.returncode, 1, result.stderr)
+        # The artifact directory under the module is its own: neither target
+        # nor target/quarkus-app may lead to another module's build output.
+        for linked in ('target', 'target/quarkus-app'):
+            with tempfile.TemporaryDirectory() as directory:
+                other = self.app(directory, module='rest-heroes')
+                Path(directory, 'source/rest-villains').mkdir(parents=True)
+                if linked == 'target':
+                    Path(directory, 'source/rest-villains/target').symlink_to(other.parent)
+                else:
+                    Path(directory, 'source/rest-villains/target').mkdir()
+                    Path(directory, 'source/rest-villains/target/quarkus-app').symlink_to(other)
+                result = self.layer(directory)
+                self.assertEqual(result.returncode, 1, (linked, result.stderr))
+                self.assertIn('through a symbolic link', result.stderr)
+                self.assertFalse(Path(directory, 'work/layer.tar').exists(), linked)
+            # The same for a root module.
+            with tempfile.TemporaryDirectory() as directory:
+                other = self.app(directory, module='elsewhere')
+                Path(directory, 'source/target').symlink_to(other.parent)
+                result = self.layer(directory, MODULE='otel-example-quarkus', MODULE_PATH='.')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(Path(directory, 'work/layer.tar').exists())
 
     def test_layer_holds_the_fast_jar_under_deployments_owned_by_185_and_is_reproducible(self):
         import tarfile

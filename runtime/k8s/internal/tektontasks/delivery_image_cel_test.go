@@ -95,4 +95,27 @@ func TestChartImageValidationBuildsEachModuleFromItsOwnDirectory(t *testing.T) {
 			t.Fatal("an image run outside the manifest is admitted:", name, got)
 		}
 	}
+	// Exactly one module and one path parameter: a duplicate, even one that
+	// pairs with a declared module, is refused here.
+	with := func(extra ...map[string]any) map[string]any {
+		run := imageRun(t)
+		params := run["spec"].(map[string]any)["params"].([]any)
+		for _, e := range extra {
+			params = append(params, e)
+		}
+		run["spec"].(map[string]any)["params"] = params
+		return run
+	}
+	for name, run := range map[string]map[string]any{
+		"second path":          with(map[string]any{"name": "path", "value": "."}),
+		"same path twice":      with(map[string]any{"name": "path", "value": "rest-villains"}),
+		"second module":        with(map[string]any{"name": "module", "value": "otel-example-quarkus"}),
+		"same module twice":    with(map[string]any{"name": "module", "value": "rest-villains"}),
+		"second matching pair": with(map[string]any{"name": "module", "value": "otel-example-quarkus"}, map[string]any{"name": "path", "value": "."}),
+		"no module":            set(map[string]any{"module": nil}),
+	} {
+		if got := check(run); got != "deny" {
+			t.Fatal("an image run with other than one module and one path is admitted:", name, got)
+		}
+	}
 }

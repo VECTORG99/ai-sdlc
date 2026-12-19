@@ -299,6 +299,14 @@ spec:
         esac
         matches "$SERVICES" '(none|postgres|mongodb)(,(none|postgres|mongodb))*' \
           || { echo 'unsupported services value' >&2; exit 2; }
+        # The module directory resolves to itself inside the checkout: no
+        # component of it is a symbolic link, so Maven runs in the module the
+        # caller named and nowhere else.
+        src="$(cd "$SOURCE" && pwd -P)"
+        dir="$src"
+        [ "$MODULE" = . ] || dir="$src/$MODULE"
+        [ -d "$dir" ] && [ "$(cd "$dir" && pwd -P)" = "$dir" ] \
+          || { echo "the module directory $MODULE is missing or crosses a symbolic link" >&2; exit 2; }
         [ -f "$SOURCE/$MODULE/pom.xml" ] || { echo "no pom.xml in $MODULE" >&2; exit 2; }
         mkdir -p "$HOME/.m2"
         printf '%s\n' '<settings/>' > "$HOME/.m2/settings.xml"

@@ -159,8 +159,12 @@ spec:
         [ "$MODULE_PATH" = . ] || dir="$src/$MODULE_PATH"
         [ -d "$dir" ] && [ "$(cd "$dir" && pwd -P)" = "$dir" ] \
           || { echo "the module directory $MODULE_PATH is missing or crosses a symbolic link" >&2; exit 1; }
-        app="$SOURCE/$MODULE_PATH/target/quarkus-app"
-        [ -d "$app" ] && [ ! -L "$app" ] || { echo "no target/quarkus-app in $MODULE_PATH" >&2; exit 1; }
+        # So does the whole artifact directory under it: neither target nor
+        # target/quarkus-app may be a symbolic link (for example to another
+        # module's build output).
+        app="$dir/target/quarkus-app"
+        [ -d "$app" ] && [ "$(cd "$app" && pwd -P)" = "$app" ] \
+          || { echo "no target/quarkus-app of its own in $MODULE_PATH (missing or through a symbolic link)" >&2; exit 1; }
         for part in lib app quarkus; do
           [ -d "$app/$part" ] && [ ! -L "$app/$part" ] || { echo "target/quarkus-app/$part is missing" >&2; exit 1; }
         done
@@ -168,7 +172,7 @@ spec:
           || { echo 'target/quarkus-app/quarkus-run.jar is missing' >&2; exit 1; }
         # Only regular files and directories are packaged.
         other="$(find "$app/lib" "$app/app" "$app/quarkus" "$app"/*.jar ! -type f ! -type d -print -quit)"
-        [ -z "$other" ] || { echo "refusing a non-regular file: ${other#"$SOURCE"/}" >&2; exit 1; }
+        [ -z "$other" ] || { echo "refusing a non-regular file: ${other#"$src"/}" >&2; exit 1; }
         jars=()
         for jar in "$app"/*.jar; do
           name="${jar##*/}"
