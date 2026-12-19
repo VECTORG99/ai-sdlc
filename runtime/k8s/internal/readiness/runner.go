@@ -22,7 +22,7 @@ type Journal interface {
 }
 
 // attemptMargin is added to the runs' bounds in AttemptBoundFor: the
-// journal calls between runs and the PipelineRuns' creation.
+// initial fill wait, journal calls and PipelineRun creation.
 const attemptMargin = 5 * time.Minute
 
 // AttemptBoundFor bounds one attempt of a plan of modules, from its claim to
@@ -60,6 +60,12 @@ const leaseMargin = 5 * time.Minute
 // lapses and a later step claims it again (it counts as an attempt).
 var ErrRunner = errors.New("repository readiness attempt stopped")
 
+// Cluster extends the tool client only for the readiness worker.
+type Cluster interface {
+	tektontasks.Cluster
+	FillRunning(ctx context.Context, repo, base string) (bool, error)
+}
+
 // Runner runs one readiness attempt per step for the policy's repository.
 type Runner struct {
 	Journal    Journal
@@ -67,7 +73,7 @@ type Runner struct {
 	Manifest   project.Manifest
 	// Cluster returns the Tekton CI client (created only once a record is
 	// claimed).
-	Cluster      func() (tektontasks.Cluster, error)
+	Cluster      func() (Cluster, error)
 	RuntimeClass string
 	Poll         time.Duration
 	// Authorized re-checks, before each run, that the authority under
@@ -161,8 +167,14 @@ func (r Runner) Step(ctx context.Context) (Report, bool, error) {
 	defer cancel()
 	var runs []RunResult
 	cluster, err := r.Cluster()
+	if err == nil {
+		err = r.waitForFill(attemptCtx, cluster, claim.BaseRevision)
+		if attemptCtx.Err() != nil {
+			return report, true, ErrRunner
+		}
+	}
 	if err != nil {
-		// The CI client could not be built: an infrastructure error of this
+		// CI client creation or fill observation failed: an infrastructure error of this
 		// attempt, retried with backoff.
 		runs = append(runs, RunResult{Module: plan.Modules[0], Run: 1, Infrastructure: true})
 	}
@@ -250,4 +262,26 @@ func (r Runner) run(ctx context.Context, cluster tektontasks.Cluster, tool, modu
 	}
 	result.Summary = summary
 	return result
+}
+
+// Allow the shared cache to warm once per attempt. Leave a minute of the
+// attempt margin for journal calls. The first run checks authority, yields
+// to newer revisions and renews its lease after this wait.
+func (r Runner) waitForFill(ctx context.Context, cluster Cluster, base string) error {
+	wait, cancel := context.WithTimeout(ctx, attemptMargin-time.Minute)
+	defer cancel()
+	for {
+		running, err := cluster.FillRunning(wait, r.Repository, base)
+		if wait.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || !running {
+			return err
+		}
+		select {
+		case <-wait.Done():
+			return ctx.Err()
+		case <-time.After(max(r.Poll, time.Second)):
+		}
+	}
 }
