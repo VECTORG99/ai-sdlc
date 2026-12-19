@@ -14,6 +14,7 @@ import install
 import install_images
 import konflux_runtime_install as platform
 from release_target_oci import bounded_output
+from oci_platform import host_arch
 
 VERSION='ai-sdlc.browser-platform/v1'
 
@@ -111,7 +112,11 @@ class Platform:
             return bool(rows)
         if not image_present():
             # Pulling immutable public content grants no workflow capability.
-            self.effect([self.config.provider,'exec',cid,'ctr','-n','k8s.io','images','pull','--platform','linux/amd64',self.image],capture_output=True,timeout=180)
+            # The explicit platform is the host's own: kind nodes share it, so
+            # the pinned index resolves to the one image this cluster can run.
+            arch=host_arch()
+            if not arch:raise ValueError('Browser host platform unsupported')
+            self.effect([self.config.provider,'exec',cid,'ctr','-n','k8s.io','images','pull','--platform','linux/'+arch,self.image],capture_output=True,timeout=180)
         if not image_present():raise ValueError('Original browser image reference unavailable')
         def blob(digest,limit):
             if self.node()!=cid:raise ValueError('Original image node changed')
@@ -133,7 +138,7 @@ class Platform:
             'consoleIngressPolicyUID':objects['ai-sdlc-browser-console']['metadata']['uid'],
             # This owned containerd image record targets the published root
             # digest (which may be an index), also reported by CRI as imageID.
-            # The hash-checked graph separately binds its unique amd64 child.
+            # The hash-checked graph separately binds its unique host-architecture child.
             'image':self.image,'runtimeDigest':graph['referenceDigest'],'caSHA256':hashlib.sha256(self.target['tlsCA'].encode()).hexdigest(),
             'runtimeConfigurationSHA256':runtime['configurationSHA256'],'baselineExpectation':'baseline-seconds','candidateExpectation':'readable-duration'}
         lock={'image':{'repository':install_images.REGISTRY},'migrator':{'digest':self.helper.split('@')[1]}}

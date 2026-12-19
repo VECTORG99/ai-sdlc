@@ -8,6 +8,8 @@ import signal
 import subprocess
 import time
 
+from oci_platform import host_arch
+
 DIGEST=re.compile(r'sha256:[a-f0-9]{64}')
 
 
@@ -50,7 +52,10 @@ def bounded_output(argv,limit,timeout=20):
         process.wait(timeout=5)
 
 
-def verify(reference,runtime,read):
+def verify(reference,runtime,read,arch=None):
+    if arch is None:
+        arch=host_arch()
+    if not arch:raise ValueError('Baseline host platform unsupported')
     cache={}
     def blob(digest,expected=None):
         if not isinstance(digest,str) or not DIGEST.fullmatch(digest):raise ValueError('Invalid original OCI digest')
@@ -71,16 +76,22 @@ def verify(reference,runtime,read):
         if doc.get('schemaVersion')!=2:raise ValueError('Unsupported OCI schema')
         if 'manifests' not in doc:return digest,doc
         entries=doc['manifests']
-        if not isinstance(entries,list) or len(entries)!=1:raise ValueError('Original baseline must have one manifest')
-        descriptor=entries[0]
-        if 'platform' in descriptor and (descriptor['platform'].get('os')!='linux' or descriptor['platform'].get('architecture')!='amd64'):raise ValueError('OCI descriptor platform differs')
+        if not isinstance(entries,list) or not 1<=len(entries)<=8 or any(not isinstance(item,dict) for item in entries):raise ValueError('Original baseline index entries exceed bound')
+        if len(entries)==1 and 'platform' not in entries[0]:
+            # Legacy single-platform form: no descriptor platform; the image
+            # configuration decides compatibility below.
+            descriptor=entries[0]
+        else:
+            matches=[item for item in entries if item.get('platform',{}).get('os')=='linux' and item['platform'].get('architecture')==arch]
+            if len(matches)!=1:raise ValueError('Original baseline carries no single image of this host platform')
+            descriptor=matches[0]
         child=descriptor['digest'];raw=blob(child,descriptor['size']);result=json.loads(raw)
         if result.get('schemaVersion')!=2 or 'manifests' in result:raise ValueError('Nested OCI index rejected')
         return child,result
     ref_manifest,ref_doc=manifest(reference,ref);run_manifest,run_doc=manifest(runtime,run)
     if ref_manifest!=run_manifest or ref_doc!=run_doc:raise ValueError('Runtime image is not the original baseline manifest')
     config=ref_doc['config'];raw=blob(config['digest'],config['size']);platform=json.loads(raw)
-    if platform.get('os')!='linux' or platform.get('architecture')!='amd64':raise ValueError('Original baseline platform differs')
+    if platform.get('os')!='linux' or platform.get('architecture')!=arch:raise ValueError('Original baseline platform differs')
     layers=ref_doc['layers']
     if not isinstance(layers,list) or not 1<=len(layers)<=8:raise ValueError('Baseline layer count exceeds bound')
     for layer in layers:blob(layer['digest'],layer['size'])
