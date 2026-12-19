@@ -25,7 +25,10 @@ Invariants (everything else fails closed):
   (compare). A finding whose installed, fixed or managed version is outside
   it is not fixable by a platform upgrade.
 - Coordinates: every groupId, artifactId and property name that reaches a
-  decision or an issue matches COORDINATE after property resolution.
+  decision or an issue matches COORDINATE after property resolution. Unknown
+  coordinates cannot establish absence: a module pom with any interpolated
+  dependency coordinate (other than a BOM import's version property), or a
+  BOM with an interpolated managed coordinate, is refused.
 - XML: one strict path (parse_xml) for the module pom, the BOM POMs and the
   metadata: UTF-8 only (no byte-order mark, no other declared encoding, no
   undecodable bytes), no DTD or entity declaration, bounded size.
@@ -56,6 +59,7 @@ MAX_METADATA_BYTES = 1024 * 1024
 MAX_IMPORTS = 8
 DEFAULT_MAX_CANDIDATES = 64
 FETCH_SECONDS = 30
+DEPENDENCY_FIELDS = ('groupId', 'artifactId', 'version', 'type', 'scope', 'classifier')
 XML_DECLARATION = re.compile(r'<\?xml\b[^>]*\?>')
 DECLARED_ENCODING = re.compile(r'''\bencoding\s*=\s*["']([^"']*)["']''')
 
@@ -203,14 +207,31 @@ def analyze_pom(raw):
             text = properties.get(match.group(1))
         return text if text is not None and COORDINATE.fullmatch(text) else None
 
+    # Unknown coordinates cannot establish absence: a dependency anywhere in the pom (profiles and
+    # plugin dependencies included) whose coordinates are interpolated could be any package, pinned
+    # or not, so the module is refused rather than its interpolation resolved. The one exception is
+    # the version "${name}" of a BOM import in project/dependencyManagement, whose property the
+    # platform shape below checks.
+    managed = _path(root, where, 'dependencyManagement', 'dependencies')
+    top_imports = {id(d) for d in (_children(managed, 'dependency') if managed is not None else [])
+                   if _leaf(d, 'scope', where) == 'import' and _leaf(d, 'type', where) == 'pom'}
     declared = set()
     for dependency in root.iter():
         if _local(dependency.tag) != 'dependency':
             continue
-        group, artifact = _leaf(dependency, 'groupId', where), _leaf(dependency, 'artifactId', where)
+        values = {}
+        for field in DEPENDENCY_FIELDS:
+            node = _one(dependency, field, where)
+            value = _text(node)
+            if node is not None and (value is None or '$' in value):
+                if (field == 'version' and id(dependency) in top_imports and value is not None
+                        and PROPERTY_REF.fullmatch(value)):
+                    continue
+                raise PlatformError('The manifest declares a dependency with interpolated or structured coordinates; '
+                                    'unknown coordinates cannot establish that a package is not pinned')
+            values[field] = value
         if _one(dependency, 'version', where) is not None:
-            # Unresolvable coordinates are recorded raw: they can never match a finding's package.
-            declared.add(f'{resolve(group) or group}:{resolve(artifact) or artifact}')
+            declared.add(f'{values.get("groupId")}:{values.get("artifactId")}')
 
     # Validate the build structure used to recognize platform plugins (duplicates are ambiguous).
     build = _one(root, 'build', where)
@@ -221,7 +242,6 @@ def analyze_pom(raw):
                 _one(plugin, name, where)
 
     imports, unusable = [], []
-    managed = _path(root, where, 'dependencyManagement', 'dependencies')
     for dependency in _children(managed, 'dependency') if managed is not None else []:
         if _leaf(dependency, 'scope', where) != 'import' or _leaf(dependency, 'type', where) != 'pom':
             continue
@@ -303,25 +323,29 @@ def _property_readers(root, prop, bom, group, resolve):
 
 def managed_versions(raw, what):
     """group:artifact -> version from a BOM's own dependencyManagement. Entries with a classifier
-    or a non-jar type are skipped; ${name} resolves against the BOM's properties only. A duplicated
-    singleton element or a package managed twice is ambiguous and raises. Versions are kept as
-    stated; callers compare and display only VERSION_GRAMMAR ones."""
+    or a non-jar type are skipped. Interpolation is never resolved: an interpolated groupId,
+    artifactId, type or classifier refuses the BOM, and a version outside VERSION_GRAMMAR
+    (interpolated included) is recorded as unknown (None), so it never counts as a fix. A
+    duplicated singleton element or a package managed twice is ambiguous and raises."""
     root = parse_xml(raw, MAX_POM_BYTES, what)
     if _local(root.tag) != 'project':
         raise PlatformError(f'{what} is not a Maven project')
-    properties = _properties(root, what)
+    _properties(root, what)  # validated for duplicates; never used to resolve interpolation
     managed = {}
     section = _path(root, what, 'dependencyManagement', 'dependencies')
     for dependency in _children(section, 'dependency') if section is not None else []:
         group, artifact, version = (_leaf(dependency, 'groupId', what), _leaf(dependency, 'artifactId', what),
                                     _leaf(dependency, 'version', what))
+        if any('$' in (_leaf(dependency, f, what) or '') for f in ('groupId', 'artifactId', 'type', 'classifier')):
+            # An interpolated coordinate could be any package, including one listed literally: it
+            # cannot establish what the BOM manages, so the BOM is refused.
+            raise PlatformError(f'{what} manages a package with interpolated coordinates')
         if _leaf(dependency, 'classifier', what) or (_leaf(dependency, 'type', what) or 'jar') != 'jar':
             continue
-        reference = PROPERTY_REF.fullmatch(version or '')
-        if reference:
-            version = properties.get(reference.group(1))
         if not (group and artifact and COORDINATE.fullmatch(group) and COORDINATE.fullmatch(artifact)):
             continue
+        # Interpolation is not resolved: an interpolated version is unknown (never a fix, never shown).
+        version = version if valid_version(version) else None
         key = f'{group}:{artifact}'
         if key in managed:
             raise PlatformError(f'{what} manages a package more than once')
