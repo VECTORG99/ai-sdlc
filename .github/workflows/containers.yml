@@ -1,18 +1,27 @@
 # containers — build the component images; on main pushes, publish and sign them.
 #
-# Publication pushes quay.io/os-santiago/ai-sdlc:<component>-<sha> and records
-# each pushed digest as an identity artifact. On push to main only, the images
-# job also generates a CycloneDX SBOM of the pushed digest (third-party
-# tooling, no OIDC token) and uploads it with its SHA-256 and size. The `sign`
-# job, the only job that may request an OIDC token, then signs every recorded
-# digest keyless with cosign (GitHub OIDC -> Fulcio short-lived certificate ->
-# Rekor transparency log) and attests the checked SBOM to the same digest. It
-# runs no third-party action: only the first-party artifact download and a
+# Every component but playwright-java builds natively for linux/amd64 and
+# linux/arm64 (playwright-java stays amd64-only until its Chrome for Testing
+# pin reaches a release upstream publishes for linux-arm64). The arm64
+# legs run on arm64 runners, never under emulation). Publication pushes the
+# per-architecture images as quay.io/os-santiago/ai-sdlc:<component>-<sha>-<arch>,
+# then the `manifest` job composes each pair into a multi-architecture index
+# published as quay.io/os-santiago/ai-sdlc:<component>-<sha> and records the
+# index digest as an identity artifact. The installer pins index digests, so
+# every cluster pulls its own architecture with no arch-aware logic downstream.
+# On push to main only, the images job also generates a CycloneDX SBOM of each
+# per-architecture digest (third-party tooling, no OIDC token) and uploads it
+# with its SHA-256 and size. The `sign` job, the only job that may request an
+# OIDC token, then signs every recorded index digest keyless with cosign
+# (GitHub OIDC -> Fulcio short-lived certificate -> Rekor transparency log) and
+# attests both checked per-architecture SBOMs to the same digest. It runs no
+# third-party action: only the first-party artifact download and a
 # checksum-pinned cosign binary. Tags are never signed.
 #
-# The digest the sign job signs comes from the images job's artifact in the
-# same workflow run: the same trust domain as the build, not an independent
-# measurement.
+# The digest the sign job signs comes from the manifest job's artifact in the
+# same workflow run, composed from the per-architecture identities recorded by
+# the builds of that same run: the same trust domain as the build, not an
+# independent measurement.
 #
 # playwright-java is a toolchain image (a verification.image for Java and
 # Playwright projects), published as a toolchain-image-* identity and pinned
@@ -36,12 +45,21 @@ concurrency:
   cancel-in-progress: false
 jobs:
   images:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         component: [intake, admission-controller, orchestrator, worker, release-manager, relay, verifier, migrator, model-mailbox, artifact-builder, build-controller, deployer, browser-verifier, flow-console, delivery-controller, playwright-java]
+        arch: [amd64, arm64]
+        # playwright-java pins Chrome for Testing 149.0.7827.55, which upstream
+        # publishes for linux64 only; linux-arm64 CfT builds first appear in
+        # later releases. Its arm64 leg waits for the Playwright/Chromium bump
+        # and stays amd64-only meanwhile; the manifest and sign jobs below
+        # expect exactly that per-component architecture set.
+        exclude:
+          - component: playwright-java
+            arch: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Route Docker Hub pulls through mirror.gcr.io (issue #1175)
@@ -66,17 +84,17 @@ jobs:
         with:
           context: runtime/k8s
           file: runtime/k8s/components/${{ matrix.component }}/Containerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           push: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/')) }}
-          tags: quay.io/os-santiago/ai-sdlc:${{ matrix.component }}-${{ github.sha }}
+          tags: quay.io/os-santiago/ai-sdlc:${{ matrix.component }}-${{ github.sha }}-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=https://github.com/os-santiago/ai-sdlc
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=${{ matrix.component }}
           provenance: mode=max
           sbom: true
-          cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
       # The toolchain image's smoke test: the same stages from the build cache,
       # loaded locally (never pushed), launched as the verifier pod runs them.
       - name: Load the toolchain image for its smoke test
@@ -85,28 +103,28 @@ jobs:
         with:
           context: runtime/k8s
           file: runtime/k8s/components/playwright-java/Containerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           target: toolchain
           load: true
           push: false
           tags: localhost/ai-sdlc-playwright-java:smoke-toolchain
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=playwright-java
+          cache-from: type=gha,scope=playwright-java-${{ matrix.arch }}
       - name: Load the toolchain smoke target
         if: matrix.component == 'playwright-java'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: runtime/k8s
           file: runtime/k8s/components/playwright-java/Containerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           target: smoke
           load: true
           push: false
           tags: localhost/ai-sdlc-playwright-java:smoke
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=playwright-java
+          cache-from: type=gha,scope=playwright-java-${{ matrix.arch }}
       - name: Smoke test Chromium offline as uid 1000 with a read-only root
         if: matrix.component == 'playwright-java'
         run: |
@@ -121,7 +139,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker pull --platform linux/amd64 "quay.io/os-santiago/ai-sdlc@$DIGEST" >/dev/null
+          docker pull --platform linux/${{ matrix.arch }} "quay.io/os-santiago/ai-sdlc@$DIGEST" >/dev/null
           pushed=$(docker image inspect --format '{{json .RootFS.Layers}}' "quay.io/os-santiago/ai-sdlc@$DIGEST")
           tested=$(docker image inspect --format '{{json .RootFS.Layers}}' localhost/ai-sdlc-playwright-java:smoke-toolchain)
           if [ "$pushed" != "$tested" ]; then
@@ -129,10 +147,11 @@ jobs:
             exit 1
           fi
           echo "pushed digest $DIGEST has the smoke-tested layers"
-      - name: Record immutable image identity
+      - name: Record the per-architecture image identity
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/'))
         env:
           COMPONENT: ${{ matrix.component }}
+          ARCH: ${{ matrix.arch }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           python3 - <<'PY'
@@ -140,10 +159,12 @@ jobs:
           digest = os.environ['DIGEST']
           assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
           component = os.environ['COMPONENT']
-          pathlib.Path(component + '.json').write_text(json.dumps({
-              'component': component, 'digest': digest,
+          arch = os.environ['ARCH']
+          assert arch in ('amd64', 'arm64')
+          pathlib.Path(component + '-' + arch + '.arch.json').write_text(json.dumps({
+              'component': component, 'digest': digest, 'arch': arch,
               'repository': 'quay.io/os-santiago/ai-sdlc',
-              'revision': os.environ['GITHUB_SHA'], 'platform': 'linux/amd64'
+              'revision': os.environ['GITHUB_SHA']
           }) + '\n')
           PY
       # SBOM generation runs here, without an OIDC token, so third-party tooling
@@ -160,7 +181,7 @@ jobs:
         with:
           image: quay.io/os-santiago/ai-sdlc@${{ steps.build.outputs.digest }}
           format: cyclonedx-json
-          output-file: ${{ matrix.component }}.cdx.json
+          output-file: ${{ matrix.component }}-${{ matrix.arch }}.cdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Wait before retrying the image SBOM
@@ -172,32 +193,34 @@ jobs:
         with:
           image: quay.io/os-santiago/ai-sdlc@${{ steps.build.outputs.digest }}
           format: cyclonedx-json
-          output-file: ${{ matrix.component }}.cdx.json
+          output-file: ${{ matrix.component }}-${{ matrix.arch }}.cdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Record the SBOM digest and size
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           COMPONENT: ${{ matrix.component }}
+          ARCH: ${{ matrix.arch }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib
           component = os.environ['COMPONENT']
-          data = pathlib.Path(component + '.cdx.json').read_bytes()
+          arch = os.environ['ARCH']
+          data = pathlib.Path(component + '-' + arch + '.cdx.json').read_bytes()
           assert json.loads(data)['bomFormat'] == 'CycloneDX'
-          pathlib.Path(component + '.sbom.json').write_text(json.dumps({
-              'component': component, 'imageDigest': os.environ['DIGEST'],
+          pathlib.Path(component + '-' + arch + '.sbom.json').write_text(json.dumps({
+              'component': component, 'arch': arch, 'imageDigest': os.environ['DIGEST'],
               'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)
           }) + '\n')
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
-          name: sbom-${{ matrix.component }}
+          name: sbom-${{ matrix.component }}-${{ matrix.arch }}
           path: |
-            ${{ matrix.component }}.cdx.json
-            ${{ matrix.component }}.sbom.json
+            ${{ matrix.component }}-${{ matrix.arch }}.cdx.json
+            ${{ matrix.component }}-${{ matrix.arch }}.sbom.json
           if-no-files-found: error
           retention-days: 30
       # The identity artifact is the job's last step, after every step that can
@@ -207,17 +230,160 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/'))
         with:
+          name: arch-image-${{ matrix.component }}-${{ matrix.arch }}
+          path: ${{ matrix.component }}-${{ matrix.arch }}.arch.json
+          if-no-files-found: error
+          retention-days: 30
+  manifest:
+    # Compose the multi-architecture index per component from the per-architecture
+    # builds of this same run, push it as the component tag, and record the
+    # index digest as the immutable identity the sign job signs. The installer
+    # pins index digests, so every cluster pulls its own architecture with no
+    # arch-specific logic downstream. Tags are push targets only, never trust.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/'))
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Must equal the images and sign component matrices (tools/test_install_images.py checks it).
+        component: [intake, admission-controller, orchestrator, worker, release-manager, relay, verifier, migrator, model-mailbox, artifact-builder, build-controller, deployer, browser-verifier, flow-console, delivery-controller, playwright-java]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: arch-image-${{ matrix.component }}-*
+          path: ${{ runner.temp }}/arch
+          merge-multiple: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Route Docker Hub pulls through mirror.gcr.io (issue #1175)
+        run: python3 tools/ci_docker_hub_mirror.py --pull-buildkit
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-config: .github/buildkitd.toml
+      - name: Check the per-architecture identities of this run
+        id: arches
+        env:
+          COMPONENT: ${{ matrix.component }}
+          ARCH_DIR: ${{ runner.temp }}/arch
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          component = os.environ['COMPONENT']
+          records = {}
+          for path in pathlib.Path(os.environ['ARCH_DIR']).glob('*.arch.json'):
+              record = json.loads(path.read_text())
+              assert set(record) == {'component', 'digest', 'arch', 'repository', 'revision'}, path
+              assert record['component'] == component
+              assert record['repository'] == 'quay.io/os-santiago/ai-sdlc'
+              assert record['revision'] == os.environ['GITHUB_SHA']
+              assert re.fullmatch(r'sha256:[0-9a-f]{64}', record['digest'])
+              assert record['arch'] not in records, 'duplicate architecture identity'
+              records[record['arch']] = record['digest']
+          expected = {'amd64'} if component == 'playwright-java' else {'amd64', 'arm64'}
+          assert set(records) == expected, 'one identity per supported architecture, no more'
+          for arch, digest in sorted(records.items()):
+              print(arch + ':' + digest)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for arch in sorted(records):
+                  output.write(arch + '=' + records[arch] + '\n')
+          PY
+      - name: Authenticate to Quay for trusted publication
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_ROBOT_USERNAME }}
+          password: ${{ secrets.QUAY_ROBOT_TOKEN }}
+      # build-push-action publishes each architecture as an attestation index
+      # (the runnable image plus BuildKit provenance/SBOM descriptors). The
+      # multi-architecture index must reference the runnable image manifests:
+      # nesting those indexes would leave runtimes unable to resolve the image.
+      - name: Resolve the runnable image manifest of each architecture
+        id: images
+        env:
+          AMD64: ${{ steps.arches.outputs.amd64 }}
+          ARM64: ${{ steps.arches.outputs.arm64 }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          published = [(arch, os.environ.get(arch.upper(), '')) for arch in ('amd64', 'arm64')]
+          for arch, digest in [(a, d) for a, d in published if d]:
+              raw = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect',
+                                    'quay.io/os-santiago/ai-sdlc@' + digest, '--raw'],
+                                   check=True, capture_output=True, text=True).stdout
+              document = json.loads(raw)
+              entries = document.get('manifests')
+              assert isinstance(entries, list), 'per-architecture publication is not an index'
+              runnable = [e for e in entries if e.get('platform', {}).get('os') == 'linux'
+                          and e['platform'].get('architecture') == arch
+                          and e.get('mediaType') == 'application/vnd.oci.image.manifest.v1+json']
+              assert len(runnable) == 1, 'exactly one runnable image of its own architecture'
+              image = runnable[0]['digest']
+              assert re.fullmatch(r'sha256:[0-9a-f]{64}', image)
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  output.write(arch + '=' + image + '\n')
+              print(arch + ' image manifest ' + image)
+          PY
+      - name: Create and push the multi-architecture index
+        id: index
+        env:
+          TAG: quay.io/os-santiago/ai-sdlc:${{ matrix.component }}-${{ github.sha }}
+          AMD64: ${{ steps.images.outputs.amd64 }}
+          ARM64: ${{ steps.images.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          refs=("quay.io/os-santiago/ai-sdlc@$AMD64")
+          if [[ -n "${ARM64:-}" ]]; then refs+=("quay.io/os-santiago/ai-sdlc@$ARM64"); fi
+          docker buildx imagetools create -t "$TAG" "${refs[@]}"
+          shown=$(docker buildx imagetools inspect "$TAG" | sed -n 's/^Digest:[[:space:]]*//p')
+          raw=$(docker buildx imagetools inspect "$TAG" --raw | sha256sum | cut -d' ' -f1)
+          [[ "$shown" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$shown" == "sha256:$raw" ]]
+          media=$(docker buildx imagetools inspect "$TAG" --raw | python3 -c "import json,sys; print(json.load(sys.stdin)['mediaType'])")
+          [[ "$media" == "application/vnd.oci.image.index.v1+json" || "$media" == "application/vnd.docker.distribution.manifest.list.v2+json" ]]
+          count=$(docker buildx imagetools inspect "$TAG" --raw | python3 -c "import json,sys; print(len(json.load(sys.stdin)['manifests']))")
+          expected=2
+          if [[ -z "${ARM64:-}" ]]; then expected=1; fi
+          [[ "$count" == "$expected" ]]
+          echo "digest=$shown" >> "$GITHUB_OUTPUT"
+          echo "index $TAG digest $shown with $count architecture entries"
+      - name: Record immutable image identity
+        env:
+          COMPONENT: ${{ matrix.component }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          digest = os.environ['DIGEST']
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+          component = os.environ['COMPONENT']
+          platforms = ['linux/amd64'] if component == 'playwright-java' else ['linux/amd64', 'linux/arm64']
+          pathlib.Path(component + '.json').write_text(json.dumps({
+              'component': component, 'digest': digest,
+              'repository': 'quay.io/os-santiago/ai-sdlc',
+              'revision': os.environ['GITHUB_SHA'],
+              'platforms': platforms
+          }) + '\n')
+          PY
+      # The identity artifact is the job's last step, after every step that can
+      # fail. A failed job therefore leaves no identity artifact, and re-running
+      # only the failed jobs yields exactly one per component;
+      # tools/install_images.py refuses duplicates (issue #897).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
           name: ${{ matrix.component == 'playwright-java' && 'toolchain-image' || matrix.component == 'delivery-controller' && 'delivery-image' || matrix.component == 'flow-console' && 'console-image' || matrix.component == 'browser-verifier' && 'browser-image' || matrix.component == 'deployer' && 'release-image' || (matrix.component == 'artifact-builder' || matrix.component == 'build-controller') && 'supply-chain-image' || 'image' }}-${{ matrix.component }}
           path: ${{ matrix.component }}.json
           if-no-files-found: error
           retention-days: 30
+
   sign:
     # Sign only the reviewed main publication; build/** branches publish
     # unsigned images that the installer never accepts. This job holds the
     # OIDC token, so it runs no third-party action: the first-party artifact
     # download, a checksum-pinned cosign binary, and inline checks only.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: images
+    needs: manifest
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -226,7 +392,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Must equal the images matrix (tools/test_install_images.py checks it).
+        # Must equal the images and manifest matrices (tools/test_install_images.py checks it).
         component: [intake, admission-controller, orchestrator, worker, release-manager, relay, verifier, migrator, model-mailbox, artifact-builder, build-controller, deployer, browser-verifier, flow-console, delivery-controller, playwright-java]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -235,34 +401,42 @@ jobs:
           path: ${{ runner.temp }}/identity
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: sbom-${{ matrix.component }}
+          pattern: sbom-${{ matrix.component }}-*
           path: ${{ runner.temp }}/sbom
-      - name: Check the recorded image digest and SBOM
+          merge-multiple: true
+      - name: Check the recorded index digest and per-architecture SBOMs
         id: identity
         env:
           COMPONENT: ${{ matrix.component }}
           IDENTITY: ${{ runner.temp }}/identity/${{ matrix.component }}.json
-          SBOM: ${{ runner.temp }}/sbom/${{ matrix.component }}.cdx.json
-          SBOM_RECORD: ${{ runner.temp }}/sbom/${{ matrix.component }}.sbom.json
+          SBOM_DIR: ${{ runner.temp }}/sbom
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, re
+          import hashlib, json, os, pathlib, re
           identity = json.load(open(os.environ['IDENTITY']))
-          assert set(identity) == {'component', 'digest', 'repository', 'revision', 'platform'}
+          assert set(identity) == {'component', 'digest', 'repository', 'revision', 'platforms'}
           assert identity['component'] == os.environ['COMPONENT']
           assert identity['repository'] == 'quay.io/os-santiago/ai-sdlc'
           assert identity['revision'] == os.environ['GITHUB_SHA']
-          assert identity['platform'] == 'linux/amd64'
+          expected = ['linux/amd64'] if os.environ['COMPONENT'] == 'playwright-java' else ['linux/amd64', 'linux/arm64']
+          assert identity['platforms'] == expected
           assert re.fullmatch(r'sha256:[0-9a-f]{64}', identity['digest'])
-          record = json.load(open(os.environ['SBOM_RECORD']))
-          assert set(record) == {'component', 'imageDigest', 'sha256', 'size'}
-          assert record['component'] == identity['component']
-          assert record['imageDigest'] == identity['digest']
-          data = open(os.environ['SBOM'], 'rb').read()
-          assert type(record['size']) is int and 0 < record['size'] <= 64 * 1024 * 1024
-          assert len(data) == record['size']
-          assert hashlib.sha256(data).hexdigest() == record['sha256']
-          assert json.loads(data)['bomFormat'] == 'CycloneDX'
+          component = os.environ['COMPONENT']
+          seen = set()
+          for record_path in sorted(pathlib.Path(os.environ['SBOM_DIR']).glob('*.sbom.json')):
+              record = json.loads(record_path.read_text())
+              assert set(record) == {'component', 'arch', 'imageDigest', 'sha256', 'size'}
+              assert record['component'] == component
+              assert record['arch'] in ('amd64', 'arm64') and record['arch'] not in seen
+              seen.add(record['arch'])
+              assert re.fullmatch(r'sha256:[0-9a-f]{64}', record['imageDigest'])
+              data = (record_path.parent / (component + '-' + record['arch'] + '.cdx.json')).read_bytes()
+              assert type(record['size']) is int and 0 < record['size'] <= 64 * 1024 * 1024
+              assert len(data) == record['size']
+              assert hashlib.sha256(data).hexdigest() == record['sha256']
+              assert json.loads(data)['bomFormat'] == 'CycloneDX'
+          expected_arches = {'amd64'} if component == 'playwright-java' else {'amd64', 'arm64'}
+          assert seen == expected_arches, 'one attested SBOM per architecture'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('image=' + identity['repository'] + '@' + identity['digest'] + '\n')
           PY
@@ -290,8 +464,14 @@ jobs:
         env:
           IMAGE: ${{ steps.identity.outputs.image }}
         run: cosign sign --yes "$IMAGE"
-      - name: Attest the SBOM to the image digest
+      - name: Attest both per-architecture SBOMs to the index digest
         env:
           IMAGE: ${{ steps.identity.outputs.image }}
-          SBOM: ${{ runner.temp }}/sbom/${{ matrix.component }}.cdx.json
-        run: cosign attest --yes --type cyclonedx --predicate "$SBOM" "$IMAGE"
+          COMPONENT: ${{ matrix.component }}
+          SBOM_DIR: ${{ runner.temp }}/sbom
+        run: |
+          set -euo pipefail
+          cosign attest --yes --type cyclonedx --predicate "$SBOM_DIR/$COMPONENT-amd64.cdx.json" "$IMAGE"
+          if [[ -f "$SBOM_DIR/$COMPONENT-arm64.cdx.json" ]]; then
+              cosign attest --yes --type cyclonedx --predicate "$SBOM_DIR/$COMPONENT-arm64.cdx.json" "$IMAGE"
+          fi

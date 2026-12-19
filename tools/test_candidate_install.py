@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import install_images
 import candidate_install
 import install
 
@@ -371,6 +372,44 @@ class CandidateInstallTests(unittest.TestCase):
             with self.subTest(maxTokens=bad), patch.object(install, 'run', return_value=subprocess.CompletedProcess([], 0, configmap)), \
                  self.assertRaisesRegex(ValueError, 'malformed'):
                 candidate_install.require_unchanged_tool_budget(['kubectl'], default)
+
+
+    def test_publication_platforms_accept_legacy_and_multiarch_only(self):
+        multiarch = {'platforms': list(install_images.PLATFORMS)}
+        legacy = {'platform': 'linux/amd64'}
+        self.assertTrue(candidate_install.reviewed_platforms(multiarch))
+        self.assertTrue(candidate_install.reviewed_platforms(legacy))
+        for bogus in ({'platforms': ['linux/amd64']}, {'platforms': ['linux/arm64', 'linux/amd64']},
+                      {'platform': 'linux/arm64'}, {}, {'platforms': 'linux/amd64'}):
+            with self.subTest(bogus=bogus):
+                self.assertFalse(candidate_install.reviewed_platforms(bogus))
+        # The checked-in production pins are pre-multi-architecture legacy
+        # evidence and must keep installing exactly as reviewed.
+        evidence = json.loads((install.LOCAL / 'images.evidence.json').read_text())
+        self.assertTrue(all(candidate_install.reviewed_platforms(item) for item in evidence['images'].values()))
+        # A multi-architecture evidence set is accepted through the same path.
+        lock = install.image_lock(install.LOCAL / 'images.lock.json')
+        converted = json.loads(json.dumps(evidence))
+        for item in converted['images'].values():
+            item.pop('platform', None)
+            item['platforms'] = list(install_images.PLATFORMS)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'images.lock.json'
+            path.write_text((install.LOCAL / 'images.lock.json').read_text())
+            path.with_name('images.evidence.json').write_text(json.dumps(converted))
+            desired = candidate_install.desired_values(install.ROOT, path, lock)
+        self.assertIn('candidate', desired)
+        # A platform shape no reviewed pipeline ever produced is refused.
+        bogus_evidence = json.loads(json.dumps(evidence))
+        for item in bogus_evidence['images'].values():
+            item.pop('platform', None)
+            item['platforms'] = ['linux/amd64']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'images.lock.json'
+            path.write_text((install.LOCAL / 'images.lock.json').read_text())
+            path.with_name('images.evidence.json').write_text(json.dumps(bogus_evidence))
+            with self.assertRaisesRegex(ValueError, 'publication identity'):
+                candidate_install.desired_values(install.ROOT, path, lock)
 
     def test_mismatched_publication_cannot_supply_executor(self):
         lock = install.image_lock(install.LOCAL / 'images.lock.json')
